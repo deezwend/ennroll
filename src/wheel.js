@@ -117,8 +117,10 @@ export class WheelRenderer {
       // Label
       ctx.save();
       ctx.translate(cx, cy);
-      ctx.rotate(start + step / 2);
-      ctx.textAlign = 'right';
+      const midAngle = start + step / 2;
+      const isLeftSide = Math.cos(midAngle) < 0;
+      ctx.rotate(isLeftSide ? midAngle + Math.PI : midAngle);
+      ctx.textAlign = isLeftSide ? 'left' : 'right';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = getTextColor(fill);
 
@@ -127,7 +129,7 @@ export class WheelRenderer {
 
       const maxChars = n > 14 ? 14 : n > 8 ? 16 : 20;
       const label = opt.text.length > maxChars ? opt.text.slice(0, maxChars - 1) + '…' : opt.text;
-      ctx.fillText(label, wheelRadius - 22, 0);
+      ctx.fillText(label, isLeftSide ? -(wheelRadius - 22) : wheelRadius - 22, 0);
       ctx.restore();
     }
 

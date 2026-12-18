@@ -1058,6 +1058,125 @@ input::placeholder {
   background: var(--border-strong);
 }
 
+/* UPDATER UI */
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.version-chip {
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-2);
+  background: var(--elevated);
+  border: 2px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 8px;
+  align-self: center;
+}
+
+.btn-has-update {
+  border-color: var(--green) !important;
+  color: var(--text) !important;
+  position: relative;
+}
+
+.btn-has-update::after {
+  content: '';
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--gold);
+  border: 2px solid var(--bg);
+}
+
+.update-modal-card {
+  width: min(500px, 100%);
+}
+
+.update-color-bar {
+  height: 12px;
+  width: 100%;
+  background: var(--green);
+}
+
+.update-tag {
+  background: var(--green);
+  color: var(--text);
+}
+
+#update-version-title {
+  font-size: 24px;
+  font-weight: 900;
+  font-family: Consolas, 'Courier New', monospace;
+  color: var(--text);
+}
+
+.update-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.verify-chip {
+  border-color: var(--green);
+  color: #a8dfc0;
+}
+
+.update-notes {
+  width: 100%;
+  max-height: 180px;
+  overflow-y: auto;
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-2);
+  background: var(--elevated);
+  border: 2px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+  user-select: text;
+}
+
+.update-progress-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.update-progress-track {
+  width: 100%;
+  height: 12px;
+  background: var(--elevated);
+  border: 2px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.update-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--green);
+  transition: width 120ms linear;
+}
+
+.update-progress-text {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-2);
+}
+
 @media (max-width: 980px) {
   .lobby-grid {
     grid-template-columns: 1fr;

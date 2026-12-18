@@ -23,10 +23,16 @@
             <span class="bm-pin"></span>
           </div>
           <h1>Ennroll</h1>
+          <span id="app-version" class="version-chip">v1.1.0</span>
         </div>
-        <button id="lobby-mute-btn" class="btn btn-outline btn-icon" type="button" title="Ses">
-          Ses Açık
-        </button>
+        <div class="header-actions">
+          <button id="check-update-btn" class="btn btn-outline btn-icon" type="button" title="Güncelleme Denetle">
+            Güncelleme Denetle
+          </button>
+          <button id="lobby-mute-btn" class="btn btn-outline btn-icon" type="button" title="Ses">
+            Ses Açık
+          </button>
+        </div>
       </header>
 
       <section class="profile-strip card">
@@ -114,6 +120,7 @@
         <div class="topbar-users" id="room-users"></div>
 
         <div class="topbar-actions">
+          <button id="room-update-btn" class="btn btn-outline btn-sm" type="button" title="Güncelleme Denetle">Güncelle</button>
           <button id="room-mute-btn" class="btn btn-outline btn-sm" type="button">Ses Açık</button>
           <button id="leave-room-btn" class="btn btn-danger btn-sm" type="button">Ayrıl</button>
         </div>
@@ -202,6 +209,32 @@
             <button id="winner-eliminate-btn" class="btn btn-danger" type="button">Çarktan Çıkar</button>
             <button id="winner-respin-btn" class="btn btn-primary" type="button">Tekrar Çevir</button>
             <button id="winner-close-btn" class="btn btn-outline" type="button">Kapat</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- UPDATE MODAL -->
+    <div id="update-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card update-modal-card">
+        <div class="update-color-bar"></div>
+        <div class="modal-body">
+          <div class="winner-tag update-tag">YENİ GÜNCELLEME</div>
+          <h2 id="update-version-title">v1.0.0 → v1.0.1</h2>
+          <div class="update-meta-row">
+            <span id="update-size-chip" class="meta-chip hidden"></span>
+            <span id="update-verify-chip" class="meta-chip verify-chip hidden">SHA-256 doğrulamalı</span>
+          </div>
+          <pre id="update-notes" class="update-notes"></pre>
+          <div id="update-progress-wrap" class="update-progress-wrap hidden">
+            <div class="update-progress-track">
+              <div id="update-progress-fill" class="update-progress-fill"></div>
+            </div>
+            <div id="update-progress-text" class="update-progress-text">İndiriliyor...</div>
+          </div>
+          <div class="modal-actions">
+            <button id="update-install-btn" class="btn btn-green" type="button">İndir ve Güncelle</button>
+            <button id="update-close-btn" class="btn btn-outline" type="button">Sonra</button>
           </div>
         </div>
       </div>

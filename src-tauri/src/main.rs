@@ -3,11 +3,14 @@
 mod models;
 mod net;
 mod storage;
+mod updater;
 
 use models::{ClientMsg, DiscoveredRoom, NetworkInfo, RoomState, SavedList};
 use net::{AppNetState, DEFAULT_WS_PORT};
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use std::path::Path;
+use tauri::{AppHandle, Emitter, State};
+use updater::{DownloadResult, UpdateCheckResult};
 
 #[derive(Serialize)]
 struct HostStartedPayload {
@@ -95,6 +98,45 @@ fn delete_saved_list(id: String) -> Result<Vec<SavedList>, String> {
     storage::delete_list(&id)
 }
 
+#[tauri::command]
+fn get_app_version() -> String {
+    updater::current_app_version().to_string()
+}
+
+#[tauri::command]
+async fn check_for_updates() -> Result<UpdateCheckResult, String> {
+    updater::check_for_updates_from(
+        updater::DEFAULT_RELEASE_API_URL,
+        updater::current_app_version(),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    app: AppHandle,
+    download_url: String,
+    asset_name: String,
+    sha256: Option<String>,
+) -> Result<DownloadResult, String> {
+    let dest_dir = std::env::temp_dir().join("ennroll-updates");
+    let app_for_progress = app.clone();
+    let result = updater::download_update_to_dir(
+        &download_url,
+        &asset_name,
+        sha256.as_deref(),
+        &dest_dir,
+        move |progress| {
+            let _ = app_for_progress.emit("update_progress", progress);
+        },
+    )
+    .await?;
+
+    updater::launch_installer(Path::new(&result.file_path))?;
+    app.exit(0);
+    Ok(result)
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(AppNetState::new())
@@ -108,6 +150,9 @@ fn main() {
             load_saved_lists,
             save_list,
             delete_saved_list,
+            get_app_version,
+            check_for_updates,
+            download_and_install_update,
         ])
         .run(tauri::generate_context!())
         .expect("Ennroll başlatılamadı");

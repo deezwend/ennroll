@@ -1,6 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { isMuted, playWin, toggleMute } from './audio.js';
+import {
+  clampProgressPercent,
+  formatBytes,
+  formatProgressLabel,
+  formatUpdateSummary,
+  shouldAutoCheck,
+} from './updater.js';
 import { launchConfetti, SLICE_COLORS, USER_COLORS, WheelRenderer } from './wheel.js';
 
 const $ = (id) => document.getElementById(id);
@@ -59,6 +66,19 @@ const els = {
   winnerEliminateBtn: $('winner-eliminate-btn'),
   winnerRespinBtn: $('winner-respin-btn'),
   winnerCloseBtn: $('winner-close-btn'),
+  appVersion: $('app-version'),
+  checkUpdateBtn: $('check-update-btn'),
+  roomUpdateBtn: $('room-update-btn'),
+  updateModal: $('update-modal'),
+  updateVersionTitle: $('update-version-title'),
+  updateSizeChip: $('update-size-chip'),
+  updateVerifyChip: $('update-verify-chip'),
+  updateNotes: $('update-notes'),
+  updateProgressWrap: $('update-progress-wrap'),
+  updateProgressFill: $('update-progress-fill'),
+  updateProgressText: $('update-progress-text'),
+  updateInstallBtn: $('update-install-btn'),
+  updateCloseBtn: $('update-close-btn'),
 };
 
 const appState = {
@@ -76,6 +96,9 @@ const appState = {
   activeSpin: null,
   lastSpinResult: null,
   localSpinAnimating: false,
+  availableUpdate: null,
+  isCheckingUpdate: false,
+  isDownloadingUpdate: false,
 };
 
 const wheel = new WheelRenderer(els.wheelCanvas, els.wheelPointer);
@@ -797,6 +820,166 @@ listen('net_event', (event) => {
   }
 });
 
+function setUpdateButtonsState({ checking = false, hasUpdate = false, latestVersion = '' } = {}) {
+  if (els.checkUpdateBtn) {
+    els.checkUpdateBtn.disabled = checking;
+    els.checkUpdateBtn.classList.toggle('btn-has-update', hasUpdate);
+    els.checkUpdateBtn.textContent = checking
+      ? 'Denetleniyor...'
+      : hasUpdate
+        ? `Güncelleme (v${latestVersion})`
+        : 'Güncelleme Denetle';
+  }
+  if (els.roomUpdateBtn) {
+    els.roomUpdateBtn.disabled = checking;
+    els.roomUpdateBtn.classList.toggle('btn-has-update', hasUpdate);
+    els.roomUpdateBtn.textContent = checking
+      ? '...'
+      : hasUpdate
+        ? `v${latestVersion}`
+        : 'Güncelle';
+  }
+}
+
+function openUpdateModal(info) {
+  if (!info || !info.has_update) return;
+  els.updateVersionTitle.textContent = `v${info.current_version} → v${info.latest_version}`;
+  if (info.asset_size) {
+    els.updateSizeChip.textContent = `Boyut: ${formatBytes(info.asset_size)}`;
+    els.updateSizeChip.classList.remove('hidden');
+  } else {
+    els.updateSizeChip.classList.add('hidden');
+  }
+  els.updateVerifyChip.classList.toggle('hidden', !info.sha256);
+  els.updateNotes.textContent = info.release_notes || 'Bu sürüm için sürüm notu eklenmemiş.';
+  els.updateProgressWrap.classList.add('hidden');
+  els.updateProgressFill.style.width = '0%';
+  els.updateProgressText.textContent = 'İndiriliyor...';
+  els.updateInstallBtn.disabled = !info.download_url || appState.isDownloadingUpdate;
+  els.updateInstallBtn.textContent = info.download_url ? 'İndir ve Güncelle' : 'Kurulum Dosyası Yok';
+  els.updateCloseBtn.disabled = appState.isDownloadingUpdate;
+  els.updateModal.classList.remove('hidden');
+}
+
+function closeUpdateModal() {
+  if (appState.isDownloadingUpdate) return;
+  els.updateModal.classList.add('hidden');
+}
+
+async function loadAppVersion() {
+  try {
+    const version = await invoke('get_app_version');
+    if (els.appVersion && version) {
+      els.appVersion.textContent = `v${version}`;
+    }
+  } catch {
+    // Keep default label
+  }
+}
+
+async function checkForUpdates({ manual = false } = {}) {
+  if (appState.isCheckingUpdate) return;
+  appState.isCheckingUpdate = true;
+  setUpdateButtonsState({ checking: true });
+
+  try {
+    const info = await invoke('check_for_updates');
+    localStorage.setItem('ennroll_last_update_check', String(Date.now()));
+    if (info.has_update) {
+      appState.availableUpdate = info;
+      setUpdateButtonsState({
+        checking: false,
+        hasUpdate: true,
+        latestVersion: info.latest_version,
+      });
+      if (manual) {
+        openUpdateModal(info);
+      } else {
+        showToast(formatUpdateSummary(info));
+      }
+    } else {
+      appState.availableUpdate = null;
+      setUpdateButtonsState({ checking: false, hasUpdate: false });
+      if (manual) {
+        showToast(formatUpdateSummary(info));
+      }
+    }
+  } catch (err) {
+    setUpdateButtonsState({
+      checking: false,
+      hasUpdate: Boolean(appState.availableUpdate),
+      latestVersion: appState.availableUpdate?.latest_version || '',
+    });
+    if (manual) {
+      showToast(String(err), true);
+    }
+  } finally {
+    appState.isCheckingUpdate = false;
+  }
+}
+
+async function handleInstallUpdate() {
+  const info = appState.availableUpdate;
+  if (!info || !info.download_url || appState.isDownloadingUpdate) return;
+
+  appState.isDownloadingUpdate = true;
+  els.updateInstallBtn.disabled = true;
+  els.updateInstallBtn.textContent = 'İndiriliyor...';
+  els.updateCloseBtn.disabled = true;
+  els.updateProgressWrap.classList.remove('hidden');
+  els.updateProgressFill.style.width = '0%';
+  els.updateProgressText.textContent = 'İndirme başlatılıyor...';
+
+  try {
+    await invoke('download_and_install_update', {
+      downloadUrl: info.download_url,
+      assetName: info.asset_name || `Ennroll_${info.latest_version}_setup.exe`,
+      sha256: info.sha256 || null,
+    });
+    els.updateProgressText.textContent = 'Kurulum başlatılıyor...';
+  } catch (err) {
+    showToast(String(err), true);
+    els.updateInstallBtn.disabled = false;
+    els.updateInstallBtn.textContent = 'Tekrar Dene';
+    els.updateCloseBtn.disabled = false;
+  } finally {
+    appState.isDownloadingUpdate = false;
+  }
+}
+
+els.checkUpdateBtn.addEventListener('click', () => {
+  if (appState.availableUpdate) {
+    openUpdateModal(appState.availableUpdate);
+  } else {
+    checkForUpdates({ manual: true });
+  }
+});
+
+els.roomUpdateBtn.addEventListener('click', () => {
+  if (appState.availableUpdate) {
+    openUpdateModal(appState.availableUpdate);
+  } else {
+    checkForUpdates({ manual: true });
+  }
+});
+
+els.updateInstallBtn.addEventListener('click', handleInstallUpdate);
+els.updateCloseBtn.addEventListener('click', closeUpdateModal);
+els.updateModal.addEventListener('click', (e) => {
+  if (e.target === els.updateModal) closeUpdateModal();
+});
+
+listen('update_progress', (event) => {
+  const progress = event.payload;
+  const pct = clampProgressPercent(progress);
+  els.updateProgressFill.style.width = `${pct.toFixed(1)}%`;
+  els.updateProgressText.textContent = formatProgressLabel(progress);
+});
+
 // Initial load
+loadAppVersion();
 refreshNetworkIps();
 scanRooms();
+if (shouldAutoCheck(localStorage.getItem('ennroll_last_update_check'))) {
+  checkForUpdates({ manual: false });
+}
