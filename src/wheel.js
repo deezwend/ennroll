@@ -48,6 +48,19 @@ export class WheelRenderer {
     this.angle = 0; // radians
     this.animFrame = null;
     this.tickTimer = null;
+    this.theme = {
+      ringColor: '#F5F0E8',
+      emptyBg: '#2D2925',
+      emptyText: '#F5F0E8',
+      borderColor: '#181614',
+      fontFamily: 'Segoe UI, system-ui, sans-serif',
+    };
+    this.draw();
+  }
+
+  setTheme(theme) {
+    if (!theme) return;
+    this.theme = { ...this.theme, ...theme };
     this.draw();
   }
 
@@ -79,16 +92,16 @@ export class WheelRenderer {
     // Outer flat ring
     ctx.beginPath();
     ctx.arc(cx, cy, outerRadius, 0, Math.PI * 2);
-    ctx.fillStyle = '#F5F0E8';
+    ctx.fillStyle = this.theme.ringColor;
     ctx.fill();
 
     if (this.options.length === 0) {
       ctx.beginPath();
       ctx.arc(cx, cy, wheelRadius, 0, Math.PI * 2);
-      ctx.fillStyle = '#2D2925';
+      ctx.fillStyle = this.theme.emptyBg;
       ctx.fill();
-      ctx.fillStyle = '#F5F0E8';
-      ctx.font = '700 22px Segoe UI, system-ui, sans-serif';
+      ctx.fillStyle = this.theme.emptyText;
+      ctx.font = `700 22px ${this.theme.fontFamily}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText('Seçenek Ekle', cx, cy + 72);
@@ -111,7 +124,7 @@ export class WheelRenderer {
       ctx.fillStyle = fill;
       ctx.fill();
       ctx.lineWidth = 3;
-      ctx.strokeStyle = '#181614';
+      ctx.strokeStyle = this.theme.borderColor;
       ctx.stroke();
 
       // Label
@@ -125,7 +138,7 @@ export class WheelRenderer {
       ctx.fillStyle = getTextColor(fill);
 
       const fontSize = n > 14 ? 14 : n > 10 ? 16 : n > 6 ? 18 : 21;
-      ctx.font = `800 ${fontSize}px Segoe UI, system-ui, sans-serif`;
+      ctx.font = `800 ${fontSize}px ${this.theme.fontFamily}`;
 
       const maxChars = n > 14 ? 14 : n > 8 ? 16 : 20;
       const label = opt.text.length > maxChars ? opt.text.slice(0, maxChars - 1) + '…' : opt.text;
@@ -140,7 +153,7 @@ export class WheelRenderer {
       const py = cy + Math.sin(pegAngle) * (outerRadius - 5);
       ctx.beginPath();
       ctx.arc(px, py, 3.5, 0, Math.PI * 2);
-      ctx.fillStyle = '#181614';
+      ctx.fillStyle = this.theme.borderColor;
       ctx.fill();
     }
   }

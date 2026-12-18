@@ -8,6 +8,18 @@ import {
   formatUpdateSummary,
   shouldAutoCheck,
 } from './updater.js';
+import {
+  applyThemeToDocument,
+  BORDER_WIDTH_PRESETS,
+  CUSTOM_COLOR_FIELDS,
+  FONT_PRESETS,
+  FONT_SIZE_PRESETS,
+  getDefaultThemePrefs,
+  loadThemePrefs,
+  RADIUS_PRESETS,
+  saveThemePrefs,
+  THEME_PRESETS,
+} from './theme.js';
 import { launchConfetti, SLICE_COLORS, USER_COLORS, WheelRenderer } from './wheel.js';
 
 const $ = (id) => document.getElementById(id);
@@ -79,6 +91,19 @@ const els = {
   updateProgressText: $('update-progress-text'),
   updateInstallBtn: $('update-install-btn'),
   updateCloseBtn: $('update-close-btn'),
+  lobbyThemeBtn: $('lobby-theme-btn'),
+  roomThemeBtn: $('room-theme-btn'),
+  themeModal: $('theme-modal'),
+  themeCloseBtn: $('theme-close-btn'),
+  themeDoneBtn: $('theme-done-btn'),
+  themeResetBtn: $('theme-reset-btn'),
+  themeClearOverridesBtn: $('theme-clear-overrides-btn'),
+  themePresetGrid: $('theme-preset-grid'),
+  themeFontSelect: $('theme-font-select'),
+  themeSizeGroup: $('theme-size-group'),
+  themeRadiusGroup: $('theme-radius-group'),
+  themeBorderGroup: $('theme-border-group'),
+  themeColorGrid: $('theme-color-grid'),
 };
 
 const appState = {
@@ -99,6 +124,7 @@ const appState = {
   availableUpdate: null,
   isCheckingUpdate: false,
   isDownloadingUpdate: false,
+  themePrefs: loadThemePrefs(),
 };
 
 const wheel = new WheelRenderer(els.wheelCanvas, els.wheelPointer);
@@ -969,6 +995,41 @@ els.updateModal.addEventListener('click', (e) => {
   if (e.target === els.updateModal) closeUpdateModal();
 });
 
+els.lobbyThemeBtn.addEventListener('click', openThemeModal);
+els.roomThemeBtn.addEventListener('click', openThemeModal);
+els.themeCloseBtn.addEventListener('click', closeThemeModal);
+els.themeDoneBtn.addEventListener('click', closeThemeModal);
+els.themeModal.addEventListener('click', (e) => {
+  if (e.target === els.themeModal) closeThemeModal();
+});
+els.themeFontSelect.addEventListener('change', () => {
+  appState.themePrefs = {
+    ...appState.themePrefs,
+    fontId: els.themeFontSelect.value,
+  };
+  applyCurrentTheme();
+});
+els.themeClearOverridesBtn.addEventListener('click', () => {
+  appState.themePrefs = {
+    ...appState.themePrefs,
+    overrides: {},
+  };
+  applyCurrentTheme();
+  renderThemeModal();
+  showToast('Hazır tema renklerine dönüldü');
+});
+els.themeResetBtn.addEventListener('click', () => {
+  appState.themePrefs = getDefaultThemePrefs();
+  applyCurrentTheme();
+  renderThemeModal();
+  showToast('Tema varsayılana sıfırlandı');
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !els.themeModal.classList.contains('hidden')) {
+    closeThemeModal();
+  }
+});
+
 listen('update_progress', (event) => {
   const progress = event.payload;
   const pct = clampProgressPercent(progress);
@@ -976,7 +1037,162 @@ listen('update_progress', (event) => {
   els.updateProgressText.textContent = formatProgressLabel(progress);
 });
 
+function applyCurrentTheme({ persist = true } = {}) {
+  const resolved = applyThemeToDocument(appState.themePrefs);
+  appState.themePrefs = resolved.prefs;
+  if (persist) {
+    saveThemePrefs(appState.themePrefs);
+  }
+  wheel.setTheme(resolved.wheel);
+  return resolved;
+}
+
+function renderSegmentedButtons(container, items, activeId, onSelect) {
+  if (!container) return;
+  container.innerHTML = '';
+  items.forEach((item) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'theme-seg-btn' + (item.id === activeId ? ' selected' : '');
+    btn.textContent = item.name;
+    btn.addEventListener('click', () => onSelect(item.id));
+    container.appendChild(btn);
+  });
+}
+
+function renderThemeModal() {
+  const resolved = applyCurrentTheme({ persist: false });
+  const prefs = resolved.prefs;
+
+  // Presets
+  if (els.themePresetGrid) {
+    els.themePresetGrid.innerHTML = '';
+    THEME_PRESETS.forEach((preset) => {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'theme-preset-card' + (preset.id === prefs.presetId ? ' selected' : '');
+
+      const swatches = document.createElement('div');
+      swatches.className = 'theme-preset-swatches';
+      [preset.colors.bg, preset.colors.surface, preset.colors.accent, preset.colors.green].forEach(
+        (hex) => {
+          const cell = document.createElement('span');
+          cell.style.background = hex;
+          swatches.appendChild(cell);
+        }
+      );
+
+      const label = document.createElement('span');
+      label.className = 'theme-preset-name';
+      label.textContent = preset.name;
+
+      card.append(swatches, label);
+      card.addEventListener('click', () => {
+        appState.themePrefs = {
+          ...appState.themePrefs,
+          presetId: preset.id,
+          overrides: {},
+        };
+        applyCurrentTheme();
+        renderThemeModal();
+      });
+      els.themePresetGrid.appendChild(card);
+    });
+  }
+
+  // Font select
+  if (els.themeFontSelect) {
+    if (els.themeFontSelect.options.length === 0) {
+      FONT_PRESETS.forEach((font) => {
+        const opt = document.createElement('option');
+        opt.value = font.id;
+        opt.textContent = font.name;
+        els.themeFontSelect.appendChild(opt);
+      });
+    }
+    els.themeFontSelect.value = prefs.fontId;
+  }
+
+  // Segmented controls
+  renderSegmentedButtons(els.themeSizeGroup, FONT_SIZE_PRESETS, prefs.fontSizeId, (id) => {
+    appState.themePrefs = { ...appState.themePrefs, fontSizeId: id };
+    applyCurrentTheme();
+    renderThemeModal();
+  });
+
+  renderSegmentedButtons(els.themeRadiusGroup, RADIUS_PRESETS, prefs.radiusId, (id) => {
+    appState.themePrefs = { ...appState.themePrefs, radiusId: id };
+    applyCurrentTheme();
+    renderThemeModal();
+  });
+
+  renderSegmentedButtons(els.themeBorderGroup, BORDER_WIDTH_PRESETS, prefs.borderWidthId, (id) => {
+    appState.themePrefs = { ...appState.themePrefs, borderWidthId: id };
+    applyCurrentTheme();
+    renderThemeModal();
+  });
+
+  // Custom colors
+  if (els.themeColorGrid) {
+    els.themeColorGrid.innerHTML = '';
+    CUSTOM_COLOR_FIELDS.forEach((field) => {
+      const item = document.createElement('div');
+      item.className = 'theme-color-item';
+
+      const info = document.createElement('div');
+      info.className = 'theme-color-info';
+
+      const label = document.createElement('span');
+      label.className = 'theme-color-label';
+      label.textContent = field.label;
+
+      const hexText = document.createElement('span');
+      hexText.className = 'theme-color-hex';
+      hexText.textContent = resolved.colors[field.key];
+
+      info.append(label, hexText);
+
+      const input = document.createElement('input');
+      input.type = 'color';
+      input.className = 'theme-color-input';
+      input.value = resolved.colors[field.key];
+      input.setAttribute('aria-label', field.label);
+      input.addEventListener('input', () => {
+        appState.themePrefs = {
+          ...appState.themePrefs,
+          overrides: {
+            ...appState.themePrefs.overrides,
+            [field.key]: input.value,
+          },
+        };
+        const updated = applyCurrentTheme();
+        hexText.textContent = updated.colors[field.key];
+        if (els.themeClearOverridesBtn) {
+          els.themeClearOverridesBtn.disabled = false;
+        }
+      });
+
+      item.append(info, input);
+      els.themeColorGrid.appendChild(item);
+    });
+  }
+
+  if (els.themeClearOverridesBtn) {
+    els.themeClearOverridesBtn.disabled = Object.keys(prefs.overrides).length === 0;
+  }
+}
+
+function openThemeModal() {
+  renderThemeModal();
+  els.themeModal.classList.remove('hidden');
+}
+
+function closeThemeModal() {
+  els.themeModal.classList.add('hidden');
+}
+
 // Initial load
+applyCurrentTheme({ persist: false });
 loadAppVersion();
 refreshNetworkIps();
 scanRooms();

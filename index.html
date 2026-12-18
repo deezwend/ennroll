@@ -23,9 +23,12 @@
             <span class="bm-pin"></span>
           </div>
           <h1>Ennroll</h1>
-          <span id="app-version" class="version-chip">v1.1.0</span>
+          <span id="app-version" class="version-chip">v1.2.0</span>
         </div>
         <div class="header-actions">
+          <button id="lobby-theme-btn" class="btn btn-outline btn-icon" type="button" title="Tema Ayarları">
+            Tema
+          </button>
           <button id="check-update-btn" class="btn btn-outline btn-icon" type="button" title="Güncelleme Denetle">
             Güncelleme Denetle
           </button>
@@ -120,6 +123,7 @@
         <div class="topbar-users" id="room-users"></div>
 
         <div class="topbar-actions">
+          <button id="room-theme-btn" class="btn btn-outline btn-sm" type="button" title="Tema Ayarları">Tema</button>
           <button id="room-update-btn" class="btn btn-outline btn-sm" type="button" title="Güncelleme Denetle">Güncelle</button>
           <button id="room-mute-btn" class="btn btn-outline btn-sm" type="button">Ses Açık</button>
           <button id="leave-room-btn" class="btn btn-danger btn-sm" type="button">Ayrıl</button>
@@ -236,6 +240,60 @@
             <button id="update-install-btn" class="btn btn-green" type="button">İndir ve Güncelle</button>
             <button id="update-close-btn" class="btn btn-outline" type="button">Sonra</button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- THEME MODAL -->
+    <div id="theme-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="theme-modal-title">
+      <div class="modal-card theme-modal-card">
+        <div class="theme-modal-header">
+          <h2 id="theme-modal-title">Tema ve Görünüm</h2>
+          <button id="theme-close-btn" class="btn btn-outline btn-sm" type="button">Kapat</button>
+        </div>
+
+        <div class="theme-modal-body">
+          <section class="theme-section">
+            <h3 class="theme-section-title">Hazır Temalar</h3>
+            <div id="theme-preset-grid" class="theme-preset-grid"></div>
+          </section>
+
+          <div class="theme-two-col">
+            <section class="theme-section">
+              <label class="theme-section-title" for="theme-font-select">Yazı Tipi</label>
+              <select id="theme-font-select" class="theme-select"></select>
+            </section>
+
+            <section class="theme-section">
+              <span class="theme-section-title">Yazı Boyutu</span>
+              <div id="theme-size-group" class="theme-segmented"></div>
+            </section>
+          </div>
+
+          <div class="theme-two-col">
+            <section class="theme-section">
+              <span class="theme-section-title">Köşe Yuvarlaklığı</span>
+              <div id="theme-radius-group" class="theme-segmented"></div>
+            </section>
+
+            <section class="theme-section">
+              <span class="theme-section-title">Kenarlık Kalınlığı</span>
+              <div id="theme-border-group" class="theme-segmented"></div>
+            </section>
+          </div>
+
+          <section class="theme-section">
+            <div class="theme-section-head">
+              <h3 class="theme-section-title">Özel Renkler</h3>
+              <button id="theme-clear-overrides-btn" class="btn btn-outline btn-xs" type="button">Preset Renklerine Dön</button>
+            </div>
+            <div id="theme-color-grid" class="theme-color-grid"></div>
+          </section>
+        </div>
+
+        <div class="theme-modal-footer">
+          <button id="theme-reset-btn" class="btn btn-outline" type="button">Varsayılana Sıfırla</button>
+          <button id="theme-done-btn" class="btn btn-primary" type="button">Tamam</button>
         </div>
       </div>
     </div>

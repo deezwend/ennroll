@@ -1,6 +1,6 @@
 [package]
 name = "ennroll"
-version = "1.1.0"
+version = "1.2.0"
 description = "Radmin VPN karar çarkı uygulaması"
 authors = ["Ennroll"]
 edition = "2021"
