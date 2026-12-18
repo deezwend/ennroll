@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Ennroll</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <canvas id="confetti-canvas" class="confetti-canvas"></canvas>
+
+    <div id="toast" class="toast hidden" role="status"></div>
+
+    <!-- LOBBY VIEW -->
+    <main id="lobby-view" class="view lobby-view">
+      <header class="lobby-header">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <span class="bm-1"></span>
+            <span class="bm-2"></span>
+            <span class="bm-3"></span>
+            <span class="bm-4"></span>
+            <span class="bm-pin"></span>
+          </div>
+          <h1>Ennroll</h1>
+        </div>
+        <button id="lobby-mute-btn" class="btn btn-outline btn-icon" type="button" title="Ses">
+          Ses Açık
+        </button>
+      </header>
+
+      <section class="profile-strip card">
+        <div class="field-inline">
+          <label for="profile-name">Takma Ad</label>
+          <input id="profile-name" type="text" maxlength="20" placeholder="Adın" />
+        </div>
+        <div class="field-inline">
+          <span class="label-text">Renk</span>
+          <div id="profile-colors" class="swatch-row"></div>
+        </div>
+      </section>
+
+      <div class="lobby-grid">
+        <section class="card lobby-card">
+          <h2>Oda Kur</h2>
+          <div class="form-group">
+            <label for="host-room-name">Oda Adı</label>
+            <input id="host-room-name" type="text" maxlength="32" placeholder="Akşam Ekibi" />
+          </div>
+          <div class="form-group">
+            <label for="host-port">Port</label>
+            <input id="host-port" type="number" min="1024" max="65535" value="45454" />
+          </div>
+          <div class="ip-box">
+            <div class="ip-box-top">
+              <span class="label-text">Radmin VPN IP</span>
+              <span id="radmin-badge" class="badge badge-warn">Aranıyor</span>
+            </div>
+            <div class="ip-box-row">
+              <code id="host-ip-display" class="ip-value">-</code>
+              <button id="copy-host-ip-btn" class="btn btn-outline btn-sm" type="button">Kopyala</button>
+              <button id="refresh-ip-btn" class="btn btn-outline btn-sm" type="button">Yenile</button>
+            </div>
+            <select id="ip-select" class="hidden"></select>
+          </div>
+          <button id="create-room-btn" class="btn btn-primary btn-lg" type="button">Odayı Başlat</button>
+        </section>
+
+        <section class="card lobby-card">
+          <h2>Odaya Katıl</h2>
+          <div class="join-row">
+            <div class="form-group grow">
+              <label for="join-ip">Oda Sahibinin IP Adresi</label>
+              <input id="join-ip" type="text" placeholder="26.x.x.x" />
+            </div>
+            <div class="form-group port-field">
+              <label for="join-port">Port</label>
+              <input id="join-port" type="number" min="1024" max="65535" value="45454" />
+            </div>
+          </div>
+          <button id="join-room-btn" class="btn btn-green btn-lg" type="button">Bağlan</button>
+
+          <div class="divider"></div>
+
+          <div class="discovered-header">
+            <h3>Açık Odalar</h3>
+            <button id="scan-rooms-btn" class="btn btn-outline btn-sm" type="button">Tara</button>
+          </div>
+          <div id="discovered-rooms" class="discovered-list">
+            <div class="empty-box">Henüz oda bulunmadı.</div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- ROOM VIEW -->
+    <main id="room-view" class="view room-view hidden">
+      <header class="room-topbar">
+        <div class="topbar-left">
+          <div class="brand-mini" aria-hidden="true">
+            <span class="bm-1"></span>
+            <span class="bm-2"></span>
+            <span class="bm-3"></span>
+            <span class="bm-4"></span>
+            <span class="bm-pin"></span>
+          </div>
+          <h2 id="room-title">Oda</h2>
+          <button id="room-copy-ip-btn" class="ip-chip" type="button" title="IP Kopyala">
+            <span id="room-ip-text">26.x.x.x:45454</span>
+            <span class="ip-chip-action">Kopyala</span>
+          </button>
+        </div>
+
+        <div class="topbar-users" id="room-users"></div>
+
+        <div class="topbar-actions">
+          <button id="room-mute-btn" class="btn btn-outline btn-sm" type="button">Ses Açık</button>
+          <button id="leave-room-btn" class="btn btn-danger btn-sm" type="button">Ayrıl</button>
+        </div>
+      </header>
+
+      <div class="room-content">
+        <section class="wheel-stage">
+          <div class="wheel-wrap">
+            <div id="wheel-pointer" class="wheel-pointer" aria-hidden="true"></div>
+            <canvas id="wheel-canvas" width="520" height="520"></canvas>
+            <button id="wheel-center-btn" class="wheel-center-btn" type="button">ÇEVİR</button>
+          </div>
+
+          <div class="wheel-controls">
+            <button id="spin-btn" class="btn btn-primary btn-lg" type="button">Çarkı Çevir</button>
+            <label class="toggle-chip" for="elimination-toggle">
+              <input id="elimination-toggle" type="checkbox" />
+              <span>Otomatik Eleme</span>
+            </label>
+          </div>
+
+          <div id="spin-status-bar" class="spin-status-bar hidden"></div>
+        </section>
+
+        <aside class="side-panel card">
+          <nav class="tabs" role="tablist">
+            <button class="tab-btn active" data-tab="options" type="button">
+              Seçenekler <span id="options-count" class="tab-count">0</span>
+            </button>
+            <button class="tab-btn" data-tab="lists" type="button">Listeler</button>
+            <button class="tab-btn" data-tab="history" type="button">
+              Geçmiş <span id="history-count" class="tab-count">0</span>
+            </button>
+          </nav>
+
+          <!-- OPTIONS TAB -->
+          <div id="tab-options" class="tab-pane active">
+            <form id="add-option-form" class="add-form">
+              <input id="option-input" type="text" maxlength="48" placeholder="Seçenek yaz..." />
+              <button class="btn btn-primary" type="submit">Ekle</button>
+            </form>
+
+            <div class="pane-toolbar">
+              <span class="toolbar-label" id="options-summary">0 seçenek</span>
+              <button id="clear-options-btn" class="btn btn-outline btn-xs" type="button">Tümünü Sil</button>
+            </div>
+
+            <ul id="options-list" class="options-list"></ul>
+          </div>
+
+          <!-- SAVED LISTS TAB -->
+          <div id="tab-lists" class="tab-pane">
+            <form id="save-list-form" class="add-form">
+              <input id="list-name-input" type="text" maxlength="36" placeholder="Liste adı..." />
+              <button class="btn btn-green" type="submit">Kaydet</button>
+            </form>
+
+            <div id="saved-lists-container" class="saved-lists"></div>
+          </div>
+
+          <!-- HISTORY TAB -->
+          <div id="tab-history" class="tab-pane">
+            <div class="pane-toolbar">
+              <span class="toolbar-label">Sonuçlar</span>
+              <button id="clear-history-btn" class="btn btn-outline btn-xs" type="button">Temizle</button>
+            </div>
+            <ul id="history-list" class="history-list"></ul>
+          </div>
+        </aside>
+      </div>
+    </main>
+
+    <!-- WINNER MODAL -->
+    <div id="winner-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div id="winner-color-bar" class="winner-color-bar"></div>
+        <div class="modal-body">
+          <div class="winner-tag">SONUÇ</div>
+          <h2 id="winner-text">-</h2>
+          <div class="winner-meta">
+            <span id="winner-author" class="author-badge"></span>
+            <span id="winner-spinner" class="meta-chip"></span>
+          </div>
+          <div id="winner-eliminated-note" class="eliminated-note hidden">Çarktan çıkarıldı</div>
+          <div class="modal-actions">
+            <button id="winner-eliminate-btn" class="btn btn-danger" type="button">Çarktan Çıkar</button>
+            <button id="winner-respin-btn" class="btn btn-primary" type="button">Tekrar Çevir</button>
+            <button id="winner-close-btn" class="btn btn-outline" type="button">Kapat</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

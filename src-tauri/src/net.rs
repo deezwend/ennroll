@@ -1,0 +1,827 @@
+use crate::models::{
+    ClientMsg, DiscoveredRoom, HistoryEntry, IpItem, NetworkInfo, RoomState, ServerMsg, SpinEvent,
+    UserInfo, WheelOption,
+};
+use chrono::Local;
+use futures_util::{SinkExt, StreamExt};
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
+use serde::{Deserialize, Serialize};
+use socket2::{Domain, Protocol, Socket, Type};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket as StdUdpSocket};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter};
+use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::{broadcast, mpsc, Mutex};
+use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::Message;
+use uuid::Uuid;
+
+pub const DEFAULT_WS_PORT: u16 = 45454;
+pub const DISCOVERY_PORT: u16 = 45455;
+const SLICE_PALETTE_LEN: usize = 12;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+pub fn detect_network_ips() -> NetworkInfo {
+    let mut all_ips = Vec::new();
+    let mut radmin_ip: Option<String> = None;
+
+    if let Ok(interfaces) = local_ip_address::list_afinet_netifas() {
+        for (name, ip) in interfaces {
+            if let IpAddr::V4(v4) = ip {
+                if v4.is_loopback() || v4.is_link_local() {
+                    continue;
+                }
+                let octets = v4.octets();
+                let is_radmin = octets[0] == 26
+                    || name.to_lowercase().contains("radmin");
+                let ip_str = v4.to_string();
+                if is_radmin && radmin_ip.is_none() {
+                    radmin_ip = Some(ip_str.clone());
+                }
+                if !all_ips.iter().any(|i: &IpItem| i.ip == ip_str) {
+                    all_ips.push(IpItem {
+                        label: if is_radmin {
+                            format!("Radmin VPN ({})", name)
+                        } else {
+                            name
+                        },
+                        ip: ip_str,
+                        is_radmin,
+                    });
+                }
+            }
+        }
+    }
+
+    all_ips.sort_by(|a, b| b.is_radmin.cmp(&a.is_radmin).then(a.ip.cmp(&b.ip)));
+
+    NetworkInfo { radmin_ip, all_ips }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UdpBeacon {
+    #[serde(rename = "type")]
+    kind: String,
+    room_id: String,
+    room_name: String,
+    host_name: String,
+    ip: String,
+    port: u16,
+    user_count: usize,
+    option_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UdpProbe {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+fn bind_reusable_udp(port: u16) -> Result<UdpSocket, std::io::Error> {
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    let _ = socket.set_reuse_address(true);
+    let _ = socket.set_broadcast(true);
+    let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
+    socket.bind(&addr.into())?;
+    let std_sock: StdUdpSocket = socket.into();
+    std_sock.set_nonblocking(true)?;
+    UdpSocket::from_std(std_sock)
+}
+
+pub(crate) struct HostRuntime {
+    host_user_id: String,
+    state: Arc<Mutex<RoomState>>,
+    tx: broadcast::Sender<String>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+pub(crate) struct ClientRuntime {
+    tx: mpsc::UnboundedSender<String>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+pub enum ActiveSession {
+    None,
+    Host(HostRuntime),
+    Client(ClientRuntime),
+}
+
+pub struct AppNetState {
+    pub session: Mutex<ActiveSession>,
+    pub discovered: Arc<Mutex<HashMap<String, DiscoveredRoom>>>,
+    discovery_started: Mutex<bool>,
+}
+
+impl AppNetState {
+    pub fn new() -> Self {
+        Self {
+            session: Mutex::new(ActiveSession::None),
+            discovered: Arc::new(Mutex::new(HashMap::new())),
+            discovery_started: Mutex::new(false),
+        }
+    }
+
+    pub async fn ensure_discovery_listener(&self, app: AppHandle) {
+        let mut started = self.discovery_started.lock().await;
+        if *started {
+            return;
+        }
+        *started = true;
+        drop(started);
+
+        let discovered = self.discovered.clone();
+        tokio::spawn(async move {
+            let sock = match bind_reusable_udp(DISCOVERY_PORT) {
+                Ok(s) => s,
+                Err(_) => return,
+            };
+            let mut buf = [0u8; 2048];
+            loop {
+                match sock.recv_from(&mut buf).await {
+                    Ok((len, src)) => {
+                        let Ok(text) = std::str::from_utf8(&buf[..len]) else {
+                            continue;
+                        };
+                        if let Ok(beacon) = serde_json::from_str::<UdpBeacon>(text) {
+                            if beacon.kind == "ennroll_beacon" {
+                                let ip = if beacon.ip.is_empty() || beacon.ip == "0.0.0.0" {
+                                    src.ip().to_string()
+                                } else {
+                                    beacon.ip
+                                };
+                                let room = DiscoveredRoom {
+                                    room_id: beacon.room_id.clone(),
+                                    room_name: beacon.room_name,
+                                    host_name: beacon.host_name,
+                                    ip,
+                                    port: beacon.port,
+                                    user_count: beacon.user_count,
+                                    option_count: beacon.option_count,
+                                    last_seen_ms: now_ms(),
+                                };
+                                let mut map = discovered.lock().await;
+                                map.insert(beacon.room_id, room);
+                                let now = now_ms();
+                                map.retain(|_, r| now.saturating_sub(r.last_seen_ms) < 6000);
+                                let list: Vec<DiscoveredRoom> = map.values().cloned().collect();
+                                drop(map);
+                                let _ = app.emit("rooms_updated", list);
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                }
+            }
+        });
+    }
+
+    pub async fn scan_rooms(&self, app: AppHandle) -> Vec<DiscoveredRoom> {
+        self.ensure_discovery_listener(app).await;
+        let probe = serde_json::to_string(&UdpProbe {
+            kind: "ennroll_discover".to_string(),
+        })
+        .unwrap_or_default();
+
+        if let Ok(sock) = bind_reusable_udp(0) {
+            let targets = [
+                SocketAddr::from((Ipv4Addr::new(255, 255, 255, 255), DISCOVERY_PORT)),
+                SocketAddr::from((Ipv4Addr::new(26, 255, 255, 255), DISCOVERY_PORT)),
+            ];
+            for t in targets {
+                let _ = sock.send_to(probe.as_bytes(), t).await;
+            }
+        }
+
+        tokio::time::sleep(Duration::from_millis(260)).await;
+        let mut map = self.discovered.lock().await;
+        let now = now_ms();
+        map.retain(|_, r| now.saturating_sub(r.last_seen_ms) < 6000);
+        let mut list: Vec<DiscoveredRoom> = map.values().cloned().collect();
+        list.sort_by(|a, b| b.last_seen_ms.cmp(&a.last_seen_ms));
+        list
+    }
+
+    pub async fn leave_room(&self) {
+        let mut session = self.session.lock().await;
+        match std::mem::replace(&mut *session, ActiveSession::None) {
+            ActiveSession::Host(host) => {
+                for task in host.tasks {
+                    task.abort();
+                }
+            }
+            ActiveSession::Client(client) => {
+                for task in client.tasks {
+                    task.abort();
+                }
+            }
+            ActiveSession::None => {}
+        }
+    }
+
+    pub async fn start_host(
+        &self,
+        app: AppHandle,
+        room_name: String,
+        port: u16,
+        user_name: String,
+        user_color: String,
+    ) -> Result<(RoomState, String), String> {
+        self.leave_room().await;
+        self.ensure_discovery_listener(app.clone()).await;
+
+        let listen_addr = format!("0.0.0.0:{}", port);
+        let listener = TcpListener::bind(&listen_addr)
+            .await
+            .map_err(|e| format!("Port {} açılamadı: {}", port, e))?;
+
+        let host_user_id = Uuid::new_v4().to_string();
+        let room_id = Uuid::new_v4().to_string();
+        let clean_room = {
+            let r = room_name.trim();
+            if r.is_empty() {
+                format!("{}'in Odası", user_name.trim())
+            } else {
+                r.to_string()
+            }
+        };
+
+        let initial_state = RoomState {
+            room_name: clean_room,
+            host_id: host_user_id.clone(),
+            port,
+            elimination_mode: false,
+            is_spinning: false,
+            users: vec![UserInfo {
+                id: host_user_id.clone(),
+                name: user_name.trim().to_string(),
+                color: user_color,
+                is_host: true,
+            }],
+            options: Vec::new(),
+            history: Vec::new(),
+        };
+
+        let state = Arc::new(Mutex::new(initial_state.clone()));
+        let (tx, _rx) = broadcast::channel::<String>(128);
+        let mut tasks = Vec::new();
+
+        // Broadcast server task
+        let accept_state = state.clone();
+        let accept_tx = tx.clone();
+        let accept_app = app.clone();
+        tasks.push(tokio::spawn(async move {
+            while let Ok((stream, _peer)) = listener.accept().await {
+                let ws_stream = match tokio_tungstenite::accept_async(stream).await {
+                    Ok(ws) => ws,
+                    Err(_) => continue,
+                };
+                let conn_state = accept_state.clone();
+                let conn_tx = accept_tx.clone();
+                let mut conn_rx = accept_tx.subscribe();
+                let conn_app = accept_app.clone();
+
+                tokio::spawn(async move {
+                    let (mut write, mut read) = ws_stream.split();
+                    let mut user_id: Option<String> = None;
+
+                    // Send current state immediately
+                    {
+                        let st = conn_state.lock().await.clone();
+                        if let Ok(json) = serde_json::to_string(&ServerMsg::State { state: st }) {
+                            let _ = write.send(Message::Text(json.into())).await;
+                        }
+                    }
+
+                    loop {
+                        tokio::select! {
+                            msg = read.next() => {
+                                match msg {
+                                    Some(Ok(Message::Text(text))) => {
+                                        if let Ok(client_msg) = serde_json::from_str::<ClientMsg>(&text) {
+                                            if let ClientMsg::Join { user_id: uid, .. } = &client_msg {
+                                                user_id = Some(uid.clone());
+                                            }
+                                            let actor = user_id.clone().unwrap_or_default();
+                                            apply_action(
+                                                &conn_app,
+                                                &conn_state,
+                                                &conn_tx,
+                                                &actor,
+                                                client_msg,
+                                            ).await;
+                                        }
+                                    }
+                                    Some(Ok(Message::Close(_))) | None => break,
+                                    Some(Err(_)) => break,
+                                    _ => {}
+                                }
+                            }
+                            bcast = conn_rx.recv() => {
+                                match bcast {
+                                    Ok(json) => {
+                                        if write.send(Message::Text(json.into())).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                                    Err(_) => break,
+                                }
+                            }
+                        }
+                    }
+
+                    if let Some(uid) = user_id {
+                        let mut st = conn_state.lock().await;
+                        st.users.retain(|u| u.id != uid);
+                        let snapshot = st.clone();
+                        drop(st);
+                        emit_state(&conn_app, &conn_tx, snapshot);
+                    }
+                });
+            }
+        }));
+
+        // UDP Beacon broadcaster & probe responder
+        let beacon_state = state.clone();
+        let beacon_room_id = room_id.clone();
+        tasks.push(tokio::spawn(async move {
+            let sock = match bind_reusable_udp(0) {
+                Ok(s) => s,
+                Err(_) => return,
+            };
+            let targets = [
+                SocketAddr::from((Ipv4Addr::new(255, 255, 255, 255), DISCOVERY_PORT)),
+                SocketAddr::from((Ipv4Addr::new(26, 255, 255, 255), DISCOVERY_PORT)),
+            ];
+            loop {
+                let net = detect_network_ips();
+                let ip = net
+                    .radmin_ip
+                    .or_else(|| net.all_ips.first().map(|i| i.ip.clone()))
+                    .unwrap_or_default();
+                let st = beacon_state.lock().await;
+                let host_name = st
+                    .users
+                    .iter()
+                    .find(|u| u.is_host)
+                    .map(|u| u.name.clone())
+                    .unwrap_or_else(|| "Host".to_string());
+                let beacon = UdpBeacon {
+                    kind: "ennroll_beacon".to_string(),
+                    room_id: beacon_room_id.clone(),
+                    room_name: st.room_name.clone(),
+                    host_name,
+                    ip,
+                    port: st.port,
+                    user_count: st.users.len(),
+                    option_count: st.options.len(),
+                };
+                drop(st);
+                if let Ok(json) = serde_json::to_string(&beacon) {
+                    for t in &targets {
+                        let _ = sock.send_to(json.as_bytes(), t).await;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(1600)).await;
+            }
+        }));
+
+        // Respond immediately to discovery probes
+        let probe_state = state.clone();
+        let probe_room_id = room_id.clone();
+        tasks.push(tokio::spawn(async move {
+            let sock = match bind_reusable_udp(DISCOVERY_PORT) {
+                Ok(s) => s,
+                Err(_) => return,
+            };
+            let mut buf = [0u8; 512];
+            loop {
+                let Ok((len, src)) = sock.recv_from(&mut buf).await else {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                };
+                let Ok(text) = std::str::from_utf8(&buf[..len]) else {
+                    continue;
+                };
+                if let Ok(probe) = serde_json::from_str::<UdpProbe>(text) {
+                    if probe.kind == "ennroll_discover" {
+                        let net = detect_network_ips();
+                        let ip = net
+                            .radmin_ip
+                            .or_else(|| net.all_ips.first().map(|i| i.ip.clone()))
+                            .unwrap_or_default();
+                        let st = probe_state.lock().await;
+                        let host_name = st
+                            .users
+                            .iter()
+                            .find(|u| u.is_host)
+                            .map(|u| u.name.clone())
+                            .unwrap_or_else(|| "Host".to_string());
+                        let beacon = UdpBeacon {
+                            kind: "ennroll_beacon".to_string(),
+                            room_id: probe_room_id.clone(),
+                            room_name: st.room_name.clone(),
+                            host_name,
+                            ip,
+                            port: st.port,
+                            user_count: st.users.len(),
+                            option_count: st.options.len(),
+                        };
+                        drop(st);
+                        if let Ok(json) = serde_json::to_string(&beacon) {
+                            let reply_addr = SocketAddr::from((src.ip(), DISCOVERY_PORT));
+                            let _ = sock.send_to(json.as_bytes(), reply_addr).await;
+                        }
+                    }
+                }
+            }
+        }));
+
+        let _ = app.emit(
+            "net_event",
+            ServerMsg::State {
+                state: initial_state.clone(),
+            },
+        );
+
+        let mut session = self.session.lock().await;
+        *session = ActiveSession::Host(HostRuntime {
+            host_user_id: host_user_id.clone(),
+            state,
+            tx,
+            tasks,
+        });
+
+        Ok((initial_state, host_user_id))
+    }
+
+    pub async fn join_room(
+        &self,
+        app: AppHandle,
+        host_ip: String,
+        port: u16,
+        user_name: String,
+        user_color: String,
+    ) -> Result<String, String> {
+        self.leave_room().await;
+
+        let clean_ip = host_ip.trim();
+        if clean_ip.is_empty() {
+            return Err("Oda sahibinin IP adresini girin.".to_string());
+        }
+        let url = format!("ws://{}:{}", clean_ip, port);
+        let connect_res = tokio::time::timeout(
+            Duration::from_secs(6),
+            tokio_tungstenite::connect_async(&url),
+        )
+        .await
+        .map_err(|_| "Bağlantı zaman aşımına uğradı. Radmin VPN açık ve IP doğru mu?".to_string())?
+        .map_err(|e| format!("Odaya bağlanılamadı: {}", e))?;
+
+        let (ws_stream, _) = connect_res;
+        let (mut write, mut read) = ws_stream.split();
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+        let user_id = Uuid::new_v4().to_string();
+
+        let join_msg = ClientMsg::Join {
+            user_id: user_id.clone(),
+            name: user_name.trim().to_string(),
+            color: user_color,
+        };
+        let join_json = serde_json::to_string(&join_msg).map_err(|e| e.to_string())?;
+        write
+            .send(Message::Text(join_json.into()))
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let mut tasks = Vec::new();
+        let read_app = app.clone();
+        tasks.push(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    incoming = read.next() => {
+                        match incoming {
+                            Some(Ok(Message::Text(text))) => {
+                                if let Ok(server_msg) = serde_json::from_str::<ServerMsg>(&text) {
+                                    let _ = read_app.emit("net_event", server_msg);
+                                }
+                            }
+                            Some(Ok(Message::Close(_))) | None => {
+                                let _ = read_app.emit("net_disconnected", "Oda bağlantısı kapandı.");
+                                break;
+                            }
+                            Some(Err(_)) => {
+                                let _ = read_app.emit("net_disconnected", "Bağlantı koptu.");
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    outgoing = out_rx.recv() => {
+                        match outgoing {
+                            Some(json) => {
+                                if write.send(Message::Text(json.into())).await.is_err() {
+                                    let _ = read_app.emit("net_disconnected", "Mesaj gönderilemedi.");
+                                    break;
+                                }
+                            }
+                            None => break,
+                        }
+                    }
+                }
+            }
+        }));
+
+        let mut session = self.session.lock().await;
+        *session = ActiveSession::Client(ClientRuntime {
+            tx: out_tx,
+            tasks,
+        });
+
+        Ok(user_id)
+    }
+
+    pub async fn send_action(&self, app: AppHandle, msg: ClientMsg) -> Result<(), String> {
+        let session = self.session.lock().await;
+        match &*session {
+            ActiveSession::Host(host) => {
+                let actor = host.host_user_id.clone();
+                let state = host.state.clone();
+                let tx = host.tx.clone();
+                drop(session);
+                apply_action(&app, &state, &tx, &actor, msg).await;
+                Ok(())
+            }
+            ActiveSession::Client(client) => {
+                let json = serde_json::to_string(&msg).map_err(|e| e.to_string())?;
+                client
+                    .tx
+                    .send(json)
+                    .map_err(|_| "Bağlantı kopmuş görünüyor.".to_string())
+            }
+            ActiveSession::None => Err("Aktif bir oda yok.".to_string()),
+        }
+    }
+}
+
+fn emit_state(app: &AppHandle, tx: &broadcast::Sender<String>, state: RoomState) {
+    let msg = ServerMsg::State { state };
+    let _ = app.emit("net_event", msg.clone());
+    if let Ok(json) = serde_json::to_string(&msg) {
+        let _ = tx.send(json);
+    }
+}
+
+fn emit_server_msg(app: &AppHandle, tx: &broadcast::Sender<String>, msg: ServerMsg) {
+    let _ = app.emit("net_event", msg.clone());
+    if let Ok(json) = serde_json::to_string(&msg) {
+        let _ = tx.send(json);
+    }
+}
+
+fn next_color_index(options: &[WheelOption]) -> usize {
+    let last = options.last().map(|o| o.color_index).unwrap_or(usize::MAX);
+    let mut idx = options.len() % SLICE_PALETTE_LEN;
+    if idx == last {
+        idx = (idx + 1) % SLICE_PALETTE_LEN;
+    }
+    idx
+}
+
+async fn apply_action(
+    app: &AppHandle,
+    state: &Arc<Mutex<RoomState>>,
+    tx: &broadcast::Sender<String>,
+    actor_id: &str,
+    msg: ClientMsg,
+) {
+    let mut spin_to_spawn: Option<(SpinEvent, bool)> = None;
+
+    {
+        let mut st = state.lock().await;
+        match msg {
+            ClientMsg::Join {
+                user_id,
+                name,
+                color,
+            } => {
+                let clean = if name.trim().is_empty() {
+                    "Misafir".to_string()
+                } else {
+                    name.trim().to_string()
+                };
+                if let Some(u) = st.users.iter_mut().find(|u| u.id == user_id) {
+                    u.name = clean;
+                    u.color = color;
+                } else {
+                    st.users.push(UserInfo {
+                        id: user_id,
+                        name: clean,
+                        color,
+                        is_host: false,
+                    });
+                }
+            }
+            ClientMsg::UpdateProfile { name, color } => {
+                let clean = name.trim().to_string();
+                if !clean.is_empty() {
+                    if let Some(u) = st.users.iter_mut().find(|u| u.id == actor_id) {
+                        u.name = clean.clone();
+                        u.color = color.clone();
+                    }
+                    for opt in st.options.iter_mut() {
+                        if opt.author_id == actor_id {
+                            opt.author_name = clean.clone();
+                            opt.author_color = color.clone();
+                        }
+                    }
+                }
+            }
+            ClientMsg::AddOption { text } => {
+                if st.is_spinning {
+                    return;
+                }
+                let clean = text.trim().to_string();
+                if clean.is_empty() {
+                    return;
+                }
+                let (author_name, author_color) = st
+                    .users
+                    .iter()
+                    .find(|u| u.id == actor_id)
+                    .map(|u| (u.name.clone(), u.color.clone()))
+                    .unwrap_or_else(|| ("Oyuncu".to_string(), "#D96B27".to_string()));
+                let color_index = next_color_index(&st.options);
+                st.options.push(WheelOption {
+                    id: Uuid::new_v4().to_string(),
+                    text: clean,
+                    author_id: actor_id.to_string(),
+                    author_name,
+                    author_color,
+                    color_index,
+                });
+            }
+            ClientMsg::EditOption { id, text } => {
+                if st.is_spinning {
+                    return;
+                }
+                let clean = text.trim().to_string();
+                if clean.is_empty() {
+                    return;
+                }
+                if let Some(opt) = st.options.iter_mut().find(|o| o.id == id) {
+                    opt.text = clean;
+                }
+            }
+            ClientMsg::DeleteOption { id } => {
+                if st.is_spinning {
+                    return;
+                }
+                st.options.retain(|o| o.id != id);
+            }
+            ClientMsg::ClearOptions => {
+                if st.is_spinning {
+                    return;
+                }
+                st.options.clear();
+            }
+            ClientMsg::LoadOptions { items, replace } => {
+                if st.is_spinning {
+                    return;
+                }
+                if replace {
+                    st.options.clear();
+                }
+                let (author_name, author_color) = st
+                    .users
+                    .iter()
+                    .find(|u| u.id == actor_id)
+                    .map(|u| (u.name.clone(), u.color.clone()))
+                    .unwrap_or_else(|| ("Oyuncu".to_string(), "#D96B27".to_string()));
+                for item in items {
+                    let clean = item.trim().to_string();
+                    if clean.is_empty() {
+                        continue;
+                    }
+                    let color_index = next_color_index(&st.options);
+                    st.options.push(WheelOption {
+                        id: Uuid::new_v4().to_string(),
+                        text: clean,
+                        author_id: actor_id.to_string(),
+                        author_name: author_name.clone(),
+                        author_color: author_color.clone(),
+                        color_index,
+                    });
+                }
+            }
+            ClientMsg::SetEliminationMode { enabled } => {
+                st.elimination_mode = enabled;
+            }
+            ClientMsg::ClearHistory => {
+                st.history.clear();
+            }
+            ClientMsg::Spin => {
+                if st.is_spinning {
+                    return;
+                }
+                if st.options.len() < 2 {
+                    let err = ServerMsg::Error {
+                        message: "Çarkı çevirmek için en az 2 seçenek ekleyin.".to_string(),
+                    };
+                    let _ = app.emit("net_event", err);
+                    return;
+                }
+                let mut rng = StdRng::from_entropy();
+                let target_index = rng.gen_range(0..st.options.len());
+                let extra_turns = rng.gen_range(6..=8);
+                let stop_offset = rng.gen_range(0.16..0.84);
+                let target = st.options[target_index].clone();
+                let spinner_name = st
+                    .users
+                    .iter()
+                    .find(|u| u.id == actor_id)
+                    .map(|u| u.name.clone())
+                    .unwrap_or_else(|| "Oyuncu".to_string());
+                let spin = SpinEvent {
+                    spin_id: Uuid::new_v4().to_string(),
+                    target_index,
+                    target_option_id: target.id,
+                    target_text: target.text,
+                    author_name: target.author_name,
+                    author_color: target.author_color,
+                    spinner_name,
+                    extra_turns,
+                    duration_ms: 4800,
+                    stop_offset,
+                    total_options: st.options.len(),
+                };
+                st.is_spinning = true;
+                spin_to_spawn = Some((spin, st.elimination_mode));
+            }
+        }
+
+        let snapshot = st.clone();
+        drop(st);
+        emit_state(app, tx, snapshot);
+    }
+
+    if let Some((spin, elim_mode)) = spin_to_spawn {
+        emit_server_msg(app, tx, ServerMsg::SpinStart { spin: spin.clone() });
+
+        let done_app = app.clone();
+        let done_state = state.clone();
+        let done_tx = tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(spin.duration_ms + 80)).await;
+            let entry = HistoryEntry {
+                id: Uuid::new_v4().to_string(),
+                text: spin.target_text.clone(),
+                author_name: spin.author_name.clone(),
+                author_color: spin.author_color.clone(),
+                spinner_name: spin.spinner_name.clone(),
+                timestamp: Local::now().format("%H:%M").to_string(),
+            };
+            let mut st = done_state.lock().await;
+            st.is_spinning = false;
+            st.history.insert(0, entry.clone());
+            if st.history.len() > 60 {
+                st.history.truncate(60);
+            }
+            let eliminated_id = if elim_mode {
+                let before = st.options.len();
+                st.options.retain(|o| o.id != spin.target_option_id);
+                if st.options.len() < before {
+                    Some(spin.target_option_id.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let snapshot = st.clone();
+            drop(st);
+
+            emit_server_msg(
+                &done_app,
+                &done_tx,
+                ServerMsg::SpinFinished {
+                    spin_id: spin.spin_id,
+                    entry,
+                    eliminated_id,
+                },
+            );
+            emit_state(&done_app, &done_tx, snapshot);
+        });
+    }
+}

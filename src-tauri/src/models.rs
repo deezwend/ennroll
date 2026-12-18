@@ -1,0 +1,142 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserInfo {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub is_host: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WheelOption {
+    pub id: String,
+    pub text: String,
+    pub author_id: String,
+    pub author_name: String,
+    pub author_color: String,
+    pub color_index: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub id: String,
+    pub text: String,
+    pub author_name: String,
+    pub author_color: String,
+    pub spinner_name: String,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpinEvent {
+    pub spin_id: String,
+    pub target_index: usize,
+    pub target_option_id: String,
+    pub target_text: String,
+    pub author_name: String,
+    pub author_color: String,
+    pub spinner_name: String,
+    pub extra_turns: u32,
+    pub duration_ms: u64,
+    pub stop_offset: f64,
+    pub total_options: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoomState {
+    pub room_name: String,
+    pub host_id: String,
+    pub port: u16,
+    pub elimination_mode: bool,
+    pub is_spinning: bool,
+    pub users: Vec<UserInfo>,
+    pub options: Vec<WheelOption>,
+    pub history: Vec<HistoryEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMsg {
+    Join {
+        user_id: String,
+        name: String,
+        color: String,
+    },
+    UpdateProfile {
+        name: String,
+        color: String,
+    },
+    AddOption {
+        text: String,
+    },
+    EditOption {
+        id: String,
+        text: String,
+    },
+    DeleteOption {
+        id: String,
+    },
+    ClearOptions,
+    LoadOptions {
+        items: Vec<String>,
+        replace: bool,
+    },
+    SetEliminationMode {
+        enabled: bool,
+    },
+    Spin,
+    ClearHistory,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMsg {
+    State {
+        state: RoomState,
+    },
+    SpinStart {
+        spin: SpinEvent,
+    },
+    SpinFinished {
+        spin_id: String,
+        entry: HistoryEntry,
+        eliminated_id: Option<String>,
+    },
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IpItem {
+    pub label: String,
+    pub ip: String,
+    pub is_radmin: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkInfo {
+    pub radmin_ip: Option<String>,
+    pub all_ips: Vec<IpItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveredRoom {
+    pub room_id: String,
+    pub room_name: String,
+    pub host_name: String,
+    pub ip: String,
+    pub port: u16,
+    pub user_count: usize,
+    pub option_count: usize,
+    pub last_seen_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedList {
+    pub id: String,
+    pub name: String,
+    pub items: Vec<String>,
+    pub updated_at: String,
+}
