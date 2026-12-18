@@ -34,7 +34,10 @@ import {
 import {
   createReconnectController,
   formatRoomAddress,
+  getMigrationRole,
+  getNextMigrationTarget,
   isValidPersistedSession,
+  MIGRATION_RECONNECT_DELAYS_MS,
 } from './session.js';
 import { createPresenceTracker } from './presence.js';
 
@@ -200,6 +203,8 @@ const appState = {
   selectedIp: '',
   isHost: false,
   reconnectTarget: null,
+  migrating: false,
+  migrationState: null,
   roomIpForCopy: '',
   roomState: null,
   savedLists: [],
@@ -220,7 +225,56 @@ const reconnectController = createReconnectController({
   onReconnect: async () => {
     const target = appState.reconnectTarget;
     if (!target) return true;
-    return connectClientSession(target, { silent: true });
+    const ok = await connectClientSession(target, { silent: true });
+    if (ok && !appState.localSpinAnimating) {
+      els.spinStatusBar.classList.add('hidden');
+    }
+    return ok;
+  },
+});
+
+const migrationReconnectController = createReconnectController({
+  delaysMs: MIGRATION_RECONNECT_DELAYS_MS,
+  onReconnect: async () => {
+    const target = appState.reconnectTarget;
+    if (!target) return true;
+    const ok = await connectClientSession(target, { silent: true });
+    if (ok) {
+      appState.migrationState = null;
+      appState.migrating = false;
+      if (!appState.localSpinAnimating) {
+        els.spinStatusBar.classList.add('hidden');
+      }
+      showToast('Oda kurucusu ayrıldı — yeni kurucuya bağlanıldı!');
+      return true;
+    }
+
+    if (appState.migrationState) {
+      appState.migrationState.attemptsForTarget += 1;
+      if (appState.migrationState.attemptsForTarget >= 2) {
+        const next = getNextMigrationTarget(
+          appState.migrationState.candidates,
+          appState.myUserId,
+          appState.migrationState.targetIndex
+        );
+        if (next.action === 'promote') {
+          migrationReconnectController.stop();
+          await promoteSelfToHost();
+          return true;
+        }
+        if (next.action === 'follow' && next.target) {
+          appState.migrationState.targetIndex = next.targetIndex;
+          appState.migrationState.attemptsForTarget = 0;
+          appState.reconnectTarget = {
+            hostIp: next.target.ip,
+            port: appState.migrationState.port,
+            userId: appState.myUserId,
+          };
+          setReconnectBanner(`${next.target.name} kuruculuğu devraldı, bağlanılıyor...`);
+        }
+      }
+    }
+    return false;
   },
 });
 
@@ -655,7 +709,7 @@ async function handleCreateRoom() {
 
   els.createRoomBtn.disabled = true;
   try {
-    reconnectController.stop();
+    stopAllReconnects();
     appState.reconnectTarget = null;
     const payload = await invoke('start_host', {
       roomName,
@@ -770,7 +824,135 @@ function resetLocalRoomUi() {
   refreshNetworkIps();
 }
 
-function handleUnexpectedDisconnect(message) {
+function setReconnectBanner(text) {
+  if (!els.spinStatusBar) return;
+  els.spinStatusBar.textContent = text;
+  els.spinStatusBar.classList.remove('hidden');
+}
+
+function stopAllReconnects() {
+  reconnectController.stop();
+  migrationReconnectController.stop();
+  appState.migrating = false;
+  appState.migrationState = null;
+}
+
+async function promoteSelfToHost() {
+  if (!appState.roomState || !appState.myUserId) {
+    appState.migrating = false;
+    return false;
+  }
+  const previousState = appState.roomState;
+  const newHostId = appState.myUserId;
+  try {
+    const payload = await invoke('promote_to_host', {
+      state: previousState,
+      newHostId,
+    });
+    stopAllReconnects();
+    appState.isHost = true;
+    appState.reconnectTarget = null;
+    appState.myUserId = payload.user_id || newHostId;
+    appState.roomIpForCopy = formatRoomAddress(appState.selectedIp, payload.state.port);
+    els.roomIpText.textContent = appState.roomIpForCopy;
+    if (!appState.localSpinAnimating) {
+      els.spinStatusBar.classList.add('hidden');
+    }
+    applyRoomState(payload.state);
+    showToast('Oda kurucusu ayrıldı — oda sahipliği sana devredildi!');
+    return true;
+  } catch (err) {
+    appState.migrating = false;
+    showToast(`Oda sahipliği devralınamadı: ${String(err)}`, true);
+    return false;
+  }
+}
+
+async function handleUnexpectedDisconnect(message) {
+  if (appState.isHost || appState.migrating) {
+    return;
+  }
+
+  // If we are actively inside a room, keep the user in the room view and run failover/reconnect.
+  if (appState.roomState && appState.myUserId) {
+    appState.migrating = true;
+    appState.localSpinAnimating = false;
+    appState.activeSpin = null;
+    setReconnectBanner('Oda bağlantısı koptu — yeniden bağlanılıyor...');
+
+    const originalTarget = appState.reconnectTarget;
+    if (originalTarget) {
+      const rejoined = await connectClientSession(originalTarget, { silent: true });
+      if (rejoined) {
+        stopAllReconnects();
+        if (!appState.localSpinAnimating) {
+          els.spinStatusBar.classList.add('hidden');
+        }
+        return;
+      }
+    }
+
+    // If user clicked Leave while probing, abort migration.
+    if (!appState.migrating || !appState.roomState) {
+      return;
+    }
+
+    const role = getMigrationRole(appState.roomState, appState.myUserId);
+    if (role.action === 'promote') {
+      setReconnectBanner('Oda kurucusu ayrıldı — oda sahipliği devralınıyor...');
+      await promoteSelfToHost();
+      return;
+    }
+
+    if (role.action === 'follow') {
+      let target = role.target;
+      let targetIndex = role.targetIndex;
+      if (!target || !target.ip) {
+        const next = getNextMigrationTarget(role.candidates, appState.myUserId, targetIndex);
+        if (next.action === 'promote') {
+          await promoteSelfToHost();
+          return;
+        }
+        if (next.action === 'follow' && next.target) {
+          target = next.target;
+          targetIndex = next.targetIndex;
+        } else {
+          target = null;
+        }
+      }
+
+      if (target && target.ip) {
+        appState.migrationState = {
+          candidates: role.candidates,
+          targetIndex,
+          attemptsForTarget: 0,
+          port: appState.roomState.port,
+        };
+        appState.reconnectTarget = {
+          hostIp: target.ip,
+          port: appState.roomState.port,
+          userId: appState.myUserId,
+        };
+        setReconnectBanner(`Oda kurucusu ayrıldı — ${target.name} kuruculuğu devraldı, bağlanılıyor...`);
+        showToast('Oda kurucusu ayrıldı — yeni kurucuya bağlanılıyor...');
+        migrationReconnectController.start();
+        return;
+      }
+    }
+
+    // Fallback: stay in room and keep retrying the original target.
+    appState.migrating = false;
+    if (originalTarget) {
+      appState.reconnectTarget = originalTarget;
+      setReconnectBanner(`${message || 'Bağlantı koptu.'} Yeniden bağlanılıyor...`);
+      reconnectController.start();
+    } else {
+      resetLocalRoomUi();
+      showToast(message || 'Bağlantı kesildi', true);
+    }
+    return;
+  }
+
   resetLocalRoomUi();
   if (appState.reconnectTarget) {
     showToast(`${message || 'Bağlantı koptu.'} Yeniden bağlanılıyor...`, true);
@@ -781,7 +963,7 @@ function handleUnexpectedDisconnect(message) {
 }
 
 async function handleLeaveRoom() {
-  reconnectController.stop();
+  stopAllReconnects();
   appState.reconnectTarget = null;
   appState.isHost = false;
   await invoke('leave_room').catch(() => {});

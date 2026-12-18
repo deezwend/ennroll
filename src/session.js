@@ -1,4 +1,55 @@
 export const RECONNECT_DELAYS_MS = [1500, 3000, 5000, 8000, 10000];
+export const MIGRATION_RECONNECT_DELAYS_MS = [450, 900, 1500, 2500];
+
+export function getMigrationCandidates(roomState) {
+  if (!roomState || !Array.isArray(roomState.users)) {
+    return [];
+  }
+  return roomState.users
+    .filter((u) => u && !u.is_host && u.id && u.id !== roomState.host_id)
+    .map((u) => ({
+      id: String(u.id),
+      name: String(u.name || 'Oyuncu'),
+      ip: String(u.peer_ip || '').trim(),
+    }));
+}
+
+export function getMigrationRole(roomState, myUserId) {
+  const candidates = getMigrationCandidates(roomState);
+  if (!myUserId || candidates.length === 0) {
+    return { action: 'none', candidates, index: -1, target: null };
+  }
+  const index = candidates.findIndex((c) => c.id === myUserId);
+  if (index === 0) {
+    return { action: 'promote', candidates, index: 0, target: null };
+  }
+  if (index > 0) {
+    return {
+      action: 'follow',
+      candidates,
+      index,
+      target: candidates[0],
+      targetIndex: 0,
+    };
+  }
+  return { action: 'none', candidates, index: -1, target: null };
+}
+
+export function getNextMigrationTarget(candidates, myUserId, currentTargetIndex = 0) {
+  if (!Array.isArray(candidates) || candidates.length === 0) {
+    return { action: 'none', target: null, targetIndex: -1 };
+  }
+  for (let i = currentTargetIndex + 1; i < candidates.length; i += 1) {
+    const candidate = candidates[i];
+    if (candidate.id === myUserId) {
+      return { action: 'promote', target: null, targetIndex: i };
+    }
+    if (candidate.ip) {
+      return { action: 'follow', target: candidate, targetIndex: i };
+    }
+  }
+  return { action: 'none', target: null, targetIndex: -1 };
+}
 
 export function getReconnectDelayMs(attempt, delaysMs = RECONNECT_DELAYS_MS) {
   if (!Array.isArray(delaysMs) || delaysMs.length === 0) {

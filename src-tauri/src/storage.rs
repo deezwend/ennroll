@@ -65,6 +65,7 @@ pub fn room_state_from_host_session(host: &PersistedHostSession) -> RoomState {
     host_user.id = host.host_user_id.clone();
     host_user.is_host = true;
     RoomState {
+        room_id: host.room_id.clone(),
         room_name: host.room_name.clone(),
         host_id: host.host_user_id.clone(),
         port: host.port,
@@ -244,6 +245,7 @@ mod tests {
                 bio: "Oda kurucu".to_string(),
                 avatar: String::new(),
                 banner: String::new(),
+                peer_ip: String::new(),
             },
         }
     }
@@ -325,6 +327,7 @@ mod tests {
             bio: String::new(),
             avatar: String::new(),
             banner: String::new(),
+            peer_ip: "26.10.20.40".to_string(),
         });
         state.is_spinning = true;
 

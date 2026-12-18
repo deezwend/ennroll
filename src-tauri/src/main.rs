@@ -113,6 +113,20 @@ async fn restore_host_session(
 }
 
 #[tauri::command]
+async fn promote_to_host(
+    app: AppHandle,
+    net_state: State<'_, AppNetState>,
+    state: RoomState,
+    new_host_id: String,
+) -> Result<HostStartedPayload, String> {
+    let (new_state, user_id) = net_state.promote_to_host(app, state, new_host_id).await?;
+    Ok(HostStartedPayload {
+        state: new_state,
+        user_id,
+    })
+}
+
+#[tauri::command]
 fn clear_persisted_session() -> Result<(), String> {
     storage::clear_session()
 }
@@ -204,6 +218,7 @@ fn main() {
             leave_room,
             get_persisted_session,
             restore_host_session,
+            promote_to_host,
             clear_persisted_session,
             send_action,
             load_saved_lists,

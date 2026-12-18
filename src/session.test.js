@@ -3,8 +3,12 @@ import test from 'node:test';
 import {
   createReconnectController,
   formatRoomAddress,
+  getMigrationCandidates,
+  getMigrationRole,
+  getNextMigrationTarget,
   getReconnectDelayMs,
   isValidPersistedSession,
+  MIGRATION_RECONNECT_DELAYS_MS,
   RECONNECT_DELAYS_MS,
 } from './session.js';
 
@@ -160,4 +164,85 @@ test('createReconnectController stop cancels pending retry timer cleanly', () =>
   assert.equal(controller.getAttempt(), 0);
   assert.equal(timers.scheduled.size, 0);
   assert.equal(called, false);
+});
+
+test('getMigrationCandidates excludes host and keeps join order with peer_ip', () => {
+  const roomState = {
+    host_id: 'host-a',
+    users: [
+      { id: 'host-a', name: 'Host', is_host: true, peer_ip: '26.0.0.1' },
+      { id: 'guest-b', name: 'Burak', is_host: false, peer_ip: '26.0.0.2' },
+      { id: 'guest-c', name: 'Cem', is_host: false, peer_ip: ' 26.0.0.3 ' },
+    ],
+  };
+
+  assert.deepEqual(getMigrationCandidates(roomState), [
+    { id: 'guest-b', name: 'Burak', ip: '26.0.0.2' },
+    { id: 'guest-c', name: 'Cem', ip: '26.0.0.3' },
+  ]);
+  assert.deepEqual(getMigrationCandidates(null), []);
+});
+
+test('getMigrationRole promotes first guest and directs remaining guests to follow', () => {
+  const roomState = {
+    host_id: 'host-a',
+    users: [
+      { id: 'host-a', name: 'Host', is_host: true, peer_ip: '' },
+      { id: 'guest-b', name: 'Burak', is_host: false, peer_ip: '26.0.0.2' },
+      { id: 'guest-c', name: 'Cem', is_host: false, peer_ip: '26.0.0.3' },
+    ],
+  };
+
+  const bRole = getMigrationRole(roomState, 'guest-b');
+  assert.equal(bRole.action, 'promote');
+  assert.equal(bRole.index, 0);
+
+  const cRole = getMigrationRole(roomState, 'guest-c');
+  assert.equal(cRole.action, 'follow');
+  assert.equal(cRole.index, 1);
+  assert.equal(cRole.targetIndex, 0);
+  assert.deepEqual(cRole.target, { id: 'guest-b', name: 'Burak', ip: '26.0.0.2' });
+
+  const unknownRole = getMigrationRole(roomState, 'nobody');
+  assert.equal(unknownRole.action, 'none');
+});
+
+test('getMigrationRole promotes sole remaining guest', () => {
+  const roomState = {
+    host_id: 'host-a',
+    users: [
+      { id: 'host-a', name: 'Host', is_host: true, peer_ip: '' },
+      { id: 'guest-b', name: 'Burak', is_host: false, peer_ip: '26.0.0.2' },
+    ],
+  };
+
+  const role = getMigrationRole(roomState, 'guest-b');
+  assert.equal(role.action, 'promote');
+  assert.equal(role.candidates.length, 1);
+});
+
+test('getNextMigrationTarget skips unreachable candidates and promotes self as fallback', () => {
+  const candidates = [
+    { id: 'guest-b', name: 'Burak', ip: '26.0.0.2' },
+    { id: 'guest-c', name: 'Cem', ip: '' },
+    { id: 'guest-d', name: 'Deniz', ip: '26.0.0.4' },
+    { id: 'guest-e', name: 'Ege', ip: '26.0.0.5' },
+  ];
+
+  // From guest-b (index 0), guest-c has no IP so skip to guest-d.
+  assert.deepEqual(getNextMigrationTarget(candidates, 'guest-e', 0), {
+    action: 'follow',
+    target: { id: 'guest-d', name: 'Deniz', ip: '26.0.0.4' },
+    targetIndex: 2,
+  });
+
+  // From guest-d (index 2), next is guest-e (self) -> promote.
+  assert.deepEqual(getNextMigrationTarget(candidates, 'guest-e', 2), {
+    action: 'promote',
+    target: null,
+    targetIndex: 3,
+  });
+
+  // Fast migration retry schedule stays responsive.
+  assert.ok(MIGRATION_RECONNECT_DELAYS_MS[0] <= 500);
 });

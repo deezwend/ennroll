@@ -12,6 +12,8 @@ pub struct UserInfo {
     pub avatar: String,
     #[serde(default)]
     pub banner: String,
+    #[serde(default)]
+    pub peer_ip: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -51,6 +53,8 @@ pub struct SpinEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoomState {
+    #[serde(default)]
+    pub room_id: String,
     pub room_name: String,
     pub host_id: String,
     pub port: u16,

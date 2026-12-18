@@ -296,6 +296,7 @@ impl AppNetState {
         };
 
         let initial_state = RoomState {
+            room_id: room_id.clone(),
             room_name: clean_room,
             host_id: host_user_id.clone(),
             port,
@@ -310,12 +311,25 @@ impl AppNetState {
                 bio: sanitize_text(&user_bio, MAX_BIO_CHARS),
                 avatar: sanitize_image_data_url(&user_avatar, MAX_AVATAR_BYTES),
                 banner: sanitize_image_data_url(&user_banner, MAX_BANNER_BYTES),
+                peer_ip: String::new(),
             }],
             options: Vec::new(),
             history: Vec::new(),
         };
 
         self.start_host_with_state(app, room_id, host_user_id, initial_state)
+            .await
+    }
+
+    pub async fn promote_to_host(
+        &self,
+        app: AppHandle,
+        previous_state: RoomState,
+        new_host_id: String,
+    ) -> Result<(RoomState, String), String> {
+        let migrated = build_migrated_room_state(&previous_state, &new_host_id)?;
+        let room_id = migrated.room_id.clone();
+        self.start_host_with_state(app, room_id, new_host_id, migrated)
             .await
     }
 
@@ -356,7 +370,8 @@ impl AppNetState {
         let accept_room_id = room_id.clone();
         let accept_host_id = host_user_id.clone();
         tasks.push(tokio::spawn(async move {
-            while let Ok((stream, _peer)) = listener.accept().await {
+            while let Ok((stream, peer)) = listener.accept().await {
+                let peer_ip = peer.ip().to_string();
                 let ws_stream = match tokio_tungstenite::accept_async(stream).await {
                     Ok(ws) => ws,
                     Err(_) => continue,
@@ -395,6 +410,7 @@ impl AppNetState {
                                                 &conn_state,
                                                 &conn_tx,
                                                 &actor,
+                                                Some(peer_ip.as_str()),
                                                 Some((conn_room_id.as_str(), conn_host_id.as_str())),
                                                 client_msg,
                                             ).await;
@@ -666,6 +682,7 @@ impl AppNetState {
                     &state,
                     &tx,
                     &actor,
+                    None,
                     Some((room_id.as_str(), actor.as_str())),
                     msg,
                 )
@@ -714,11 +731,52 @@ fn persist_host_state(room_id: &str, host_user_id: &str, state: &RoomState) {
     }
 }
 
+pub(crate) fn build_migrated_room_state(
+    prev: &RoomState,
+    new_host_id: &str,
+) -> Result<RoomState, String> {
+    let clean_id = new_host_id.trim();
+    if clean_id.is_empty() {
+        return Err("Yeni oda kurucusu kimliği boş.".to_string());
+    }
+    let mut new_host = prev
+        .users
+        .iter()
+        .find(|u| u.id == clean_id)
+        .cloned()
+        .ok_or_else(|| "Yeni oda kurucusu oda listesinde bulunamadı.".to_string())?;
+    new_host.is_host = true;
+
+    let room_id = if prev.room_id.trim().is_empty() {
+        Uuid::new_v4().to_string()
+    } else {
+        prev.room_id.clone()
+    };
+
+    Ok(RoomState {
+        room_id,
+        room_name: prev.room_name.clone(),
+        host_id: clean_id.to_string(),
+        port: prev.port,
+        elimination_mode: prev.elimination_mode,
+        ready_mode: if prev.options.len() >= 2 {
+            prev.ready_mode
+        } else {
+            false
+        },
+        is_spinning: false,
+        users: vec![new_host],
+        options: prev.options.clone(),
+        history: prev.history.clone(),
+    })
+}
+
 async fn apply_action(
     app: &AppHandle,
     state: &Arc<Mutex<RoomState>>,
     tx: &broadcast::Sender<String>,
     actor_id: &str,
+    actor_peer_ip: Option<&str>,
     persist_meta: Option<(&str, &str)>,
     msg: ClientMsg,
 ) {
@@ -745,12 +803,16 @@ async fn apply_action(
                 let clean_bio = sanitize_text(&bio, MAX_BIO_CHARS);
                 let clean_avatar = sanitize_image_data_url(&avatar, MAX_AVATAR_BYTES);
                 let clean_banner = sanitize_image_data_url(&banner, MAX_BANNER_BYTES);
+                let clean_peer_ip = actor_peer_ip.unwrap_or_default().trim().to_string();
                 if let Some(u) = st.users.iter_mut().find(|u| u.id == user_id) {
                     u.name = clean;
                     u.color = color;
                     u.bio = clean_bio;
                     u.avatar = clean_avatar;
                     u.banner = clean_banner;
+                    if !clean_peer_ip.is_empty() {
+                        u.peer_ip = clean_peer_ip;
+                    }
                 } else {
                     st.users.push(UserInfo {
                         id: user_id,
@@ -760,6 +822,7 @@ async fn apply_action(
                         bio: clean_bio,
                         avatar: clean_avatar,
                         banner: clean_banner,
+                        peer_ip: clean_peer_ip,
                     });
                 }
             }
@@ -998,5 +1061,263 @@ async fn apply_action(
             );
             emit_state(&done_app, &done_tx, snapshot);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_room_state() -> RoomState {
+        RoomState {
+            room_id: "room-xyz".to_string(),
+            room_name: "Cuma Akşamı".to_string(),
+            host_id: "host-a".to_string(),
+            port: 45454,
+            elimination_mode: true,
+            ready_mode: true,
+            is_spinning: true,
+            users: vec![
+                UserInfo {
+                    id: "host-a".to_string(),
+                    name: "Kurucu".to_string(),
+                    color: "#d96b27".to_string(),
+                    is_host: true,
+                    bio: String::new(),
+                    avatar: String::new(),
+                    banner: String::new(),
+                    peer_ip: "26.0.0.1".to_string(),
+                },
+                UserInfo {
+                    id: "guest-b".to_string(),
+                    name: "Burak".to_string(),
+                    color: "#3f7d58".to_string(),
+                    is_host: false,
+                    bio: "Hazırım".to_string(),
+                    avatar: String::new(),
+                    banner: String::new(),
+                    peer_ip: "26.0.0.2".to_string(),
+                },
+                UserInfo {
+                    id: "guest-c".to_string(),
+                    name: "Cem".to_string(),
+                    color: "#2b6cb0".to_string(),
+                    is_host: false,
+                    bio: String::new(),
+                    avatar: String::new(),
+                    banner: String::new(),
+                    peer_ip: "26.0.0.3".to_string(),
+                },
+            ],
+            options: vec![
+                WheelOption {
+                    id: "opt-1".to_string(),
+                    text: "Valorant".to_string(),
+                    author_id: "host-a".to_string(),
+                    author_name: "Kurucu".to_string(),
+                    author_color: "#d96b27".to_string(),
+                    color_index: 0,
+                },
+                WheelOption {
+                    id: "opt-2".to_string(),
+                    text: "CS2".to_string(),
+                    author_id: "guest-b".to_string(),
+                    author_name: "Burak".to_string(),
+                    author_color: "#3f7d58".to_string(),
+                    color_index: 1,
+                },
+            ],
+            history: vec![HistoryEntry {
+                id: "hist-1".to_string(),
+                text: "Minecraft".to_string(),
+                author_name: "Cem".to_string(),
+                author_color: "#2b6cb0".to_string(),
+                spinner_name: "Kurucu".to_string(),
+                timestamp: "21:30".to_string(),
+            }],
+        }
+    }
+
+    #[test]
+    fn build_migrated_room_state_promotes_new_host_and_preserves_room() {
+        let prev = sample_room_state();
+        let migrated = build_migrated_room_state(&prev, "guest-b").expect("migrate to guest-b");
+
+        assert_eq!(migrated.room_id, "room-xyz");
+        assert_eq!(migrated.room_name, "Cuma Akşamı");
+        assert_eq!(migrated.host_id, "guest-b");
+        assert_eq!(migrated.port, 45454);
+        assert!(migrated.elimination_mode);
+        assert!(migrated.ready_mode);
+        assert!(!migrated.is_spinning);
+        assert_eq!(migrated.users.len(), 1);
+        assert_eq!(migrated.users[0].id, "guest-b");
+        assert!(migrated.users[0].is_host);
+        assert_eq!(migrated.options.len(), 2);
+        assert_eq!(migrated.history.len(), 1);
+    }
+
+    #[test]
+    fn build_migrated_room_state_guards_ready_mode_and_rejects_unknown_host() {
+        let mut prev = sample_room_state();
+        prev.options.truncate(1);
+        let migrated = build_migrated_room_state(&prev, "guest-c").expect("migrate");
+        assert!(!migrated.ready_mode);
+
+        let err = build_migrated_room_state(&prev, "missing-user").unwrap_err();
+        assert!(err.contains("bulunamadı"));
+
+        let empty_err = build_migrated_room_state(&prev, "   ").unwrap_err();
+        assert!(empty_err.contains("boş"));
+    }
+
+    #[test]
+    fn room_state_deserializes_legacy_payload_without_room_id_or_peer_ip() {
+        let json = r##"{
+            "room_name": "Eski Oda",
+            "host_id": "h1",
+            "port": 45454,
+            "elimination_mode": false,
+            "is_spinning": false,
+            "users": [{
+                "id": "h1",
+                "name": "Host",
+                "color": "#d96b27",
+                "is_host": true
+            }],
+            "options": [],
+            "history": []
+        }"##;
+        let parsed: RoomState = serde_json::from_str(json).expect("deserialize legacy RoomState");
+        assert_eq!(parsed.room_id, "");
+        assert_eq!(parsed.users[0].peer_ip, "");
+    }
+
+    #[tokio::test]
+    async fn host_close_triggers_clean_state_migration_for_remaining_clients() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind test host");
+        let port = listener.local_addr().unwrap().port();
+        let initial_state = sample_room_state();
+        let mut host_state = initial_state.clone();
+        host_state.port = port;
+        host_state.users.truncate(1);
+        let shared = Arc::new(Mutex::new(host_state));
+        let (bcast_tx, _) = broadcast::channel::<String>(32);
+
+        let accept_state = shared.clone();
+        let accept_tx = bcast_tx.clone();
+        let host_task = tokio::spawn(async move {
+            while let Ok((stream, peer)) = listener.accept().await {
+                let peer_ip = peer.ip().to_string();
+                let Ok(ws) = tokio_tungstenite::accept_async(stream).await else {
+                    continue;
+                };
+                let conn_state = accept_state.clone();
+                let conn_tx = accept_tx.clone();
+                let mut conn_rx = accept_tx.subscribe();
+                tokio::spawn(async move {
+                    let (mut write, mut read) = ws.split();
+                    loop {
+                        tokio::select! {
+                            msg = read.next() => {
+                                match msg {
+                                    Some(Ok(Message::Text(text))) => {
+                                        if let Ok(ClientMsg::Join { user_id, name, color, bio, avatar, banner }) = serde_json::from_str::<ClientMsg>(&text) {
+                                            let mut st = conn_state.lock().await;
+                                            if !st.users.iter().any(|u| u.id == user_id) {
+                                                st.users.push(UserInfo {
+                                                    id: user_id,
+                                                    name,
+                                                    color,
+                                                    is_host: false,
+                                                    bio,
+                                                    avatar,
+                                                    banner,
+                                                    peer_ip: peer_ip.clone(),
+                                                });
+                                            }
+                                            let json = serde_json::to_string(&ServerMsg::State { state: st.clone() }).unwrap();
+                                            drop(st);
+                                            let _ = conn_tx.send(json);
+                                        }
+                                    }
+                                    _ => break,
+                                }
+                            }
+                            bcast = conn_rx.recv() => {
+                                if let Ok(json) = bcast {
+                                    if write.send(Message::Text(json.into())).await.is_err() {
+                                        break;
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let url = format!("ws://127.0.0.1:{}", port);
+        let (ws_b, _) = tokio_tungstenite::connect_async(&url).await.expect("connect B");
+        let (mut b_write, mut b_read) = ws_b.split();
+        let join_b = serde_json::to_string(&ClientMsg::Join {
+            user_id: "guest-b".to_string(),
+            name: "Burak".to_string(),
+            color: "#3f7d58".to_string(),
+            bio: String::new(),
+            avatar: String::new(),
+            banner: String::new(),
+        })
+        .unwrap();
+        b_write.send(Message::Text(join_b.into())).await.unwrap();
+
+        let (ws_c, _) = tokio_tungstenite::connect_async(&url).await.expect("connect C");
+        let (mut c_write, c_read) = ws_c.split();
+        let join_c = serde_json::to_string(&ClientMsg::Join {
+            user_id: "guest-c".to_string(),
+            name: "Cem".to_string(),
+            color: "#2b6cb0".to_string(),
+            bio: String::new(),
+            avatar: String::new(),
+            banner: String::new(),
+        })
+        .unwrap();
+        c_write.send(Message::Text(join_c.into())).await.unwrap();
+
+        // Wait until both B and C observe the full 3-user RoomState with peer_ip populated.
+        let mut last_state_b: Option<RoomState> = None;
+        for _ in 0..10 {
+            if let Ok(Some(Ok(Message::Text(text)))) =
+                tokio::time::timeout(Duration::from_secs(1), b_read.next()).await
+            {
+                if let Ok(ServerMsg::State { state }) = serde_json::from_str::<ServerMsg>(&text) {
+                    let count = state.users.len();
+                    last_state_b = Some(state);
+                    if count == 3 {
+                        break;
+                    }
+                }
+            }
+        }
+        let seen_by_b = last_state_b.expect("B received RoomState");
+        assert_eq!(seen_by_b.users.len(), 3);
+        assert_eq!(seen_by_b.users[1].peer_ip, "127.0.0.1");
+        assert_eq!(seen_by_b.users[2].peer_ip, "127.0.0.1");
+
+        // Simulate host closing the app abruptly!
+        host_task.abort();
+        drop(b_write);
+        drop(c_write);
+        drop(c_read);
+
+        // First remaining client (guest-b) migrates the room state to become the new host.
+        let migrated_state = build_migrated_room_state(&seen_by_b, "guest-b")
+            .expect("guest-b promotes itself to host");
+        assert_eq!(migrated_state.host_id, "guest-b");
+        assert_eq!(migrated_state.options.len(), 2);
+        assert_eq!(migrated_state.history.len(), 1);
+        assert_eq!(migrated_state.room_id, "room-xyz");
     }
 }
