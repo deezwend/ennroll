@@ -36,6 +36,7 @@ import {
   formatRoomAddress,
   isValidPersistedSession,
 } from './session.js';
+import { createPresenceTracker } from './presence.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -222,6 +223,12 @@ const reconnectController = createReconnectController({
     return connectClientSession(target, { silent: true });
   },
 });
+
+const presenceTracker = createPresenceTracker();
+
+function sendNativeNotification(title, body) {
+  invoke('show_notification', { title, body }).catch(() => {});
+}
 
 function showToast(message, isError = false) {
   els.toast.textContent = message;
@@ -741,6 +748,7 @@ async function handleJoinRoom() {
 }
 
 function enterRoomView() {
+  presenceTracker.reset();
   els.lobbyView.classList.add('hidden');
   els.roomView.classList.remove('hidden');
   els.roomIpText.textContent = appState.roomIpForCopy;
@@ -748,6 +756,7 @@ function enterRoomView() {
 }
 
 function resetLocalRoomUi() {
+  presenceTracker.reset();
   appState.roomState = null;
   appState.myUserId = null;
   appState.activeSpin = null;
@@ -824,6 +833,11 @@ async function sendAction(action) {
 }
 
 function applyRoomState(state) {
+  const presenceEvents = presenceTracker.update(state.users, appState.myUserId);
+  for (const event of presenceEvents) {
+    sendNativeNotification(event.title, event.body);
+  }
+
   appState.roomState = state;
   els.roomTitle.textContent = state.room_name;
   els.eliminationToggle.checked = Boolean(state.elimination_mode);

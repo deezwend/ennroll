@@ -1,6 +1,6 @@
 [package]
 name = "ennroll"
-version = "1.4.0"
+version = "1.5.0"
 description = "Radmin VPN karar çarkı uygulaması"
 authors = ["Ennroll"]
 edition = "2021"
@@ -23,6 +23,9 @@ chrono = "0.4"
 reqwest = { version = "0.13", features = ["json", "stream"] }
 semver = "1"
 sha2 = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+winrt-notification = "0.5"
 
 [profile.release]
 panic = "abort"

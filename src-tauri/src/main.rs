@@ -2,6 +2,7 @@
 
 mod models;
 mod net;
+mod notifications;
 mod storage;
 mod updater;
 
@@ -152,6 +153,13 @@ fn get_app_version() -> String {
 }
 
 #[tauri::command]
+async fn show_notification(title: String, body: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || notifications::send_native_notification(&title, &body))
+        .await
+        .map_err(|e| format!("Bildirim görevi başarısız oldu: {}", e))?
+}
+
+#[tauri::command]
 async fn check_for_updates() -> Result<UpdateCheckResult, String> {
     updater::check_for_updates_from(
         updater::DEFAULT_RELEASE_API_URL,
@@ -202,6 +210,7 @@ fn main() {
             save_list,
             delete_saved_list,
             get_app_version,
+            show_notification,
             check_for_updates,
             download_and_install_update,
         ])

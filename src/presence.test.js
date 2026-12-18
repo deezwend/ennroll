@@ -1,0 +1,141 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createPresenceTracker, formatPresenceNotification } from './presence.js';
+
+test('formatPresenceNotification formats joined, online, and offline messages in Turkish', () => {
+  assert.deepEqual(formatPresenceNotification({ type: 'joined', name: 'Ali' }), {
+    title: 'Yeni Katılımcı',
+    body: 'Ali odaya katıldı.',
+  });
+  assert.deepEqual(formatPresenceNotification({ type: 'online', name: 'Ayşe' }), {
+    title: 'Çevrimiçi',
+    body: 'Ayşe çevrimiçi oldu.',
+  });
+  assert.deepEqual(formatPresenceNotification({ type: 'offline', name: 'Mehmet' }), {
+    title: 'Çevrimdışı',
+    body: 'Mehmet çevrimdışı oldu.',
+  });
+  assert.deepEqual(formatPresenceNotification({ type: 'joined', name: '   ' }), {
+    title: 'Yeni Katılımcı',
+    body: 'Bir katılımcı odaya katıldı.',
+  });
+  assert.equal(formatPresenceNotification({ type: 'unknown', name: 'Ali' }), null);
+});
+
+test('createPresenceTracker suppresses notifications on initial snapshot', () => {
+  const tracker = createPresenceTracker();
+  const events = tracker.update(
+    [
+      { id: 'me', name: 'Ben' },
+      { id: 'u1', name: 'Ali' },
+    ],
+    'me'
+  );
+  assert.deepEqual(events, []);
+  assert.equal(tracker.isInitialized(), true);
+});
+
+test('createPresenceTracker detects new join, offline, and reconnect online events', () => {
+  const tracker = createPresenceTracker();
+  tracker.update([{ id: 'me', name: 'Ben' }], 'me');
+
+  // New user joins
+  const joined = tracker.update(
+    [
+      { id: 'me', name: 'Ben' },
+      { id: 'u1', name: 'Ali' },
+    ],
+    'me'
+  );
+  assert.equal(joined.length, 1);
+  assert.equal(joined[0].type, 'joined');
+  assert.equal(joined[0].body, 'Ali odaya katıldı.');
+
+  // User goes offline (removed from active users list)
+  const offline = tracker.update([{ id: 'me', name: 'Ben' }], 'me');
+  assert.equal(offline.length, 1);
+  assert.equal(offline[0].type, 'offline');
+  assert.equal(offline[0].body, 'Ali çevrimdışı oldu.');
+
+  // Same user reconnects with same id -> online, not joined
+  const online = tracker.update(
+    [
+      { id: 'me', name: 'Ben' },
+      { id: 'u1', name: 'Ali' },
+    ],
+    'me'
+  );
+  assert.equal(online.length, 1);
+  assert.equal(online[0].type, 'online');
+  assert.equal(online[0].body, 'Ali çevrimiçi oldu.');
+});
+
+test('createPresenceTracker handles explicit online boolean flags', () => {
+  const tracker = createPresenceTracker();
+  tracker.update(
+    [
+      { id: 'me', name: 'Ben', online: true },
+      { id: 'u2', name: 'Zeynep', online: true },
+    ],
+    'me'
+  );
+
+  const offline = tracker.update(
+    [
+      { id: 'me', name: 'Ben', online: true },
+      { id: 'u2', name: 'Zeynep', online: false },
+    ],
+    'me'
+  );
+  assert.equal(offline.length, 1);
+  assert.equal(offline[0].type, 'offline');
+  assert.equal(offline[0].body, 'Zeynep çevrimdışı oldu.');
+
+  const online = tracker.update(
+    [
+      { id: 'me', name: 'Ben', online: true },
+      { id: 'u2', name: 'Zeynep', online: true },
+    ],
+    'me'
+  );
+  assert.equal(online.length, 1);
+  assert.equal(online[0].type, 'online');
+  assert.equal(online[0].body, 'Zeynep çevrimiçi oldu.');
+});
+
+test('createPresenceTracker ignores self and name updates', () => {
+  const tracker = createPresenceTracker();
+  tracker.update([{ id: 'u1', name: 'Ali' }], 'me');
+
+  const selfAndRename = tracker.update(
+    [
+      { id: 'me', name: 'Ben' },
+      { id: 'u1', name: 'Ali Yeni' },
+    ],
+    'me'
+  );
+  assert.deepEqual(selfAndRename, []);
+});
+
+test('createPresenceTracker reset clears history for next room session', () => {
+  const tracker = createPresenceTracker();
+  tracker.update([{ id: 'me', name: 'Ben' }], 'me');
+  tracker.update(
+    [
+      { id: 'me', name: 'Ben' },
+      { id: 'u1', name: 'Ali' },
+    ],
+    'me'
+  );
+
+  tracker.reset();
+  assert.equal(tracker.isInitialized(), false);
+  const afterReset = tracker.update(
+    [
+      { id: 'me', name: 'Ben' },
+      { id: 'u2', name: 'Can' },
+    ],
+    'me'
+  );
+  assert.deepEqual(afterReset, []);
+});

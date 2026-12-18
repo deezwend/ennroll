@@ -1,0 +1,119 @@
+const DEFAULT_USER_NAME = 'Bir katılımcı';
+
+function normalizeName(name) {
+  const clean = String(name || '').trim();
+  return clean || DEFAULT_USER_NAME;
+}
+
+function isUserOnline(user) {
+  return user?.online !== false;
+}
+
+export function formatPresenceNotification(event) {
+  const name = normalizeName(event?.name);
+  switch (event?.type) {
+    case 'joined':
+      return {
+        title: 'Yeni Katılımcı',
+        body: `${name} odaya katıldı.`,
+      };
+    case 'online':
+      return {
+        title: 'Çevrimiçi',
+        body: `${name} çevrimiçi oldu.`,
+      };
+    case 'offline':
+      return {
+        title: 'Çevrimdışı',
+        body: `${name} çevrimdışı oldu.`,
+      };
+    default:
+      return null;
+  }
+}
+
+export function createPresenceTracker() {
+  let initialized = false;
+  const knownUsers = new Map();
+
+  function reset() {
+    initialized = false;
+    knownUsers.clear();
+  }
+
+  function update(users, myUserId = null) {
+    const list = Array.isArray(users) ? users : [];
+    const selfId = myUserId ? String(myUserId) : null;
+    const seenIds = new Set();
+    const events = [];
+
+    if (!initialized) {
+      for (const user of list) {
+        if (!user || !user.id) continue;
+        const id = String(user.id);
+        knownUsers.set(id, {
+          name: normalizeName(user.name),
+          online: isUserOnline(user),
+        });
+      }
+      initialized = true;
+      return events;
+    }
+
+    for (const user of list) {
+      if (!user || !user.id) continue;
+      const id = String(user.id);
+      seenIds.add(id);
+      const name = normalizeName(user.name);
+      const online = isUserOnline(user);
+      const prev = knownUsers.get(id);
+
+      if (!prev) {
+        knownUsers.set(id, { name, online });
+        if (online && id !== selfId) {
+          events.push({
+            type: 'joined',
+            userId: id,
+            name,
+            ...formatPresenceNotification({ type: 'joined', name }),
+          });
+        }
+        continue;
+      }
+
+      if (prev.online !== online && id !== selfId) {
+        const type = online ? 'online' : 'offline';
+        events.push({
+          type,
+          userId: id,
+          name: online ? name : prev.name,
+          ...formatPresenceNotification({ type, name: online ? name : prev.name }),
+        });
+      }
+
+      knownUsers.set(id, { name, online });
+    }
+
+    for (const [id, prev] of knownUsers.entries()) {
+      if (!seenIds.has(id) && prev.online) {
+        knownUsers.set(id, { name: prev.name, online: false });
+        if (id !== selfId) {
+          events.push({
+            type: 'offline',
+            userId: id,
+            name: prev.name,
+            ...formatPresenceNotification({ type: 'offline', name: prev.name }),
+          });
+        }
+      }
+    }
+
+    return events;
+  }
+
+  return {
+    reset,
+    update,
+    isInitialized: () => initialized,
+  };
+}
