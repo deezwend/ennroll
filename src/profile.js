@@ -102,29 +102,65 @@ function readFileAsDataUrl(file) {
   });
 }
 
-function encodeCanvasCover(img, targetW, targetH, quality) {
+export function computeCropDrawRect({
+  naturalWidth,
+  naturalHeight,
+  frameWidth,
+  frameHeight,
+  zoom = 1,
+  offsetX = 0,
+  offsetY = 0,
+}) {
+  const safeNatW = Math.max(1, naturalWidth || 1);
+  const safeNatH = Math.max(1, naturalHeight || 1);
+  const safeFrameW = Math.max(1, frameWidth || 1);
+  const safeFrameH = Math.max(1, frameHeight || 1);
+  const safeZoom = Math.min(3, Math.max(1, Number(zoom) || 1));
+
+  const coverScale = Math.max(safeFrameW / safeNatW, safeFrameH / safeNatH);
+  const drawW = safeNatW * coverScale * safeZoom;
+  const drawH = safeNatH * coverScale * safeZoom;
+
+  const maxOffsetX = Math.max(0, (drawW - safeFrameW) / 2);
+  const maxOffsetY = Math.max(0, (drawH - safeFrameH) / 2);
+
+  const clampedX = Math.max(-maxOffsetX, Math.min(maxOffsetX, Number(offsetX) || 0));
+  const clampedY = Math.max(-maxOffsetY, Math.min(maxOffsetY, Number(offsetY) || 0));
+
+  const x = (safeFrameW - drawW) / 2 + clampedX;
+  const y = (safeFrameH - drawH) / 2 + clampedY;
+
+  return {
+    x,
+    y,
+    width: drawW,
+    height: drawH,
+    offsetX: clampedX,
+    offsetY: clampedY,
+    maxOffsetX,
+    maxOffsetY,
+    zoom: safeZoom,
+  };
+}
+
+function encodeImageWithCrop(img, targetW, targetH, quality, crop = null) {
   const canvas = document.createElement('canvas');
   canvas.width = targetW;
   canvas.height = targetH;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Görsel işlenemedi.');
 
-  const srcRatio = img.naturalWidth / img.naturalHeight;
-  const dstRatio = targetW / targetH;
-  let sx = 0;
-  let sy = 0;
-  let sw = img.naturalWidth;
-  let sh = img.naturalHeight;
+  const rect = computeCropDrawRect({
+    naturalWidth: img.naturalWidth,
+    naturalHeight: img.naturalHeight,
+    frameWidth: targetW,
+    frameHeight: targetH,
+    zoom: crop?.zoom ?? 1,
+    offsetX: (crop?.normOffsetX ?? 0) * targetW,
+    offsetY: (crop?.normOffsetY ?? 0) * targetH,
+  });
 
-  if (srcRatio > dstRatio) {
-    sw = img.naturalHeight * dstRatio;
-    sx = (img.naturalWidth - sw) / 2;
-  } else {
-    sh = img.naturalWidth / dstRatio;
-    sy = (img.naturalHeight - sh) / 2;
-  }
-
-  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, targetW, targetH);
+  ctx.drawImage(img, rect.x, rect.y, rect.width, rect.height);
 
   let dataUrl = canvas.toDataURL('image/webp', quality);
   if (!dataUrl.startsWith('data:image/webp')) {
@@ -133,7 +169,7 @@ function encodeCanvasCover(img, targetW, targetH, quality) {
   return dataUrl;
 }
 
-export async function processImageFile(file, kind) {
+export async function validateAndReadImageFile(file) {
   if (!file) throw new Error('Dosya seçilmedi.');
   if (!file.type || !file.type.startsWith('image/')) {
     throw new Error('Lütfen bir görsel dosyası seçin.');
@@ -141,26 +177,34 @@ export async function processImageFile(file, kind) {
   if (file.size > 12 * 1024 * 1024) {
     throw new Error('Görsel çok büyük (en fazla 12 MB).');
   }
-
   const rawUrl = await readFileAsDataUrl(file);
   const img = await loadImageElement(rawUrl);
+  return { rawUrl, img };
+}
 
+export function exportCroppedImage(img, kind, crop = null) {
   const isAvatar = kind === 'avatar';
   const maxW = isAvatar ? PROFILE_LIMITS.avatarSize : PROFILE_LIMITS.bannerWidth;
   const maxH = isAvatar ? PROFILE_LIMITS.avatarSize : PROFILE_LIMITS.bannerHeight;
   const maxBytes = isAvatar ? PROFILE_LIMITS.avatarMaxBytes : PROFILE_LIMITS.bannerMaxBytes;
 
   let quality = isAvatar ? 0.84 : 0.8;
-  let encoded = encodeCanvasCover(img, maxW, maxH, quality);
+  let encoded = encodeImageWithCrop(img, maxW, maxH, quality, crop);
 
   while (encoded.length > maxBytes && quality > 0.45) {
     quality -= 0.1;
-    encoded = encodeCanvasCover(img, maxW, maxH, quality);
+    encoded = encodeImageWithCrop(img, maxW, maxH, quality, crop);
   }
 
   if (encoded.length > maxBytes) {
     const scale = 0.72;
-    encoded = encodeCanvasCover(img, Math.round(maxW * scale), Math.round(maxH * scale), 0.7);
+    encoded = encodeImageWithCrop(
+      img,
+      Math.round(maxW * scale),
+      Math.round(maxH * scale),
+      0.7,
+      crop
+    );
   }
 
   const clean = sanitizeImageDataUrl(encoded, maxBytes);
@@ -168,4 +212,9 @@ export async function processImageFile(file, kind) {
     throw new Error('Görsel sıkıştırılamadı. Farklı bir görsel deneyin.');
   }
   return clean;
+}
+
+export async function processImageFile(file, kind) {
+  const { img } = await validateAndReadImageFile(file);
+  return exportCroppedImage(img, kind, null);
 }

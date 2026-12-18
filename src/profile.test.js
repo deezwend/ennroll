@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  computeCropDrawRect,
   getInitialLetter,
   loadProfile,
   normalizeProfile,
@@ -94,4 +95,37 @@ test('getInitialLetter uses Turkish uppercase', () => {
   assert.equal(getInitialLetter('irem'), 'İ');
   assert.equal(getInitialLetter('  ali'), 'A');
   assert.equal(getInitialLetter(''), '?');
+});
+
+test('computeCropDrawRect covers frame and clamps pan offsets', () => {
+  const tall = computeCropDrawRect({
+    naturalWidth: 1000,
+    naturalHeight: 1000,
+    frameWidth: 640,
+    frameHeight: 220,
+    zoom: 1,
+    offsetX: 999,
+    offsetY: -999,
+  });
+  assert.equal(tall.width, 640);
+  assert.equal(tall.height, 640);
+  assert.equal(tall.offsetX, 0);
+  assert.equal(tall.offsetY, -210);
+  assert.equal(tall.y, -420);
+
+  const zoomed = computeCropDrawRect({
+    naturalWidth: 640,
+    naturalHeight: 220,
+    frameWidth: 640,
+    frameHeight: 220,
+    zoom: 2,
+    offsetX: 100,
+    offsetY: -50,
+  });
+  assert.equal(zoomed.width, 1280);
+  assert.equal(zoomed.height, 440);
+  assert.equal(zoomed.offsetX, 100);
+  assert.equal(zoomed.offsetY, -50);
+  assert.equal(zoomed.maxOffsetX, 320);
+  assert.equal(zoomed.maxOffsetY, 110);
 });

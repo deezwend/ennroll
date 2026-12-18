@@ -23,7 +23,7 @@
             <span class="bm-pin"></span>
           </div>
           <h1>Ennroll</h1>
-          <span id="app-version" class="version-chip">v1.3.0</span>
+          <span id="app-version" class="version-chip">v1.3.1</span>
         </div>
         <div class="header-actions">
           <button id="lobby-theme-btn" class="btn btn-outline btn-icon" type="button" title="Tema Ayarları">
@@ -325,6 +325,7 @@
             <div id="profile-edit-banner" class="profile-edit-banner">
               <div class="profile-banner-actions">
                 <button id="profile-banner-upload-btn" class="btn btn-outline btn-xs" type="button">Kapak Seç</button>
+                <button id="profile-banner-adjust-btn" class="btn btn-outline btn-xs hidden" type="button">Konumlandır</button>
                 <button id="profile-banner-remove-btn" class="btn btn-danger btn-xs hidden" type="button">Kaldır</button>
               </div>
               <input id="profile-banner-input" type="file" accept="image/png,image/jpeg,image/webp" class="hidden" />
@@ -337,6 +338,7 @@
                 </div>
                 <div class="profile-avatar-actions">
                   <button id="profile-avatar-upload-btn" class="btn btn-outline btn-xs" type="button">Fotoğraf Seç</button>
+                  <button id="profile-avatar-adjust-btn" class="btn btn-outline btn-xs hidden" type="button">Konumlandır</button>
                   <button id="profile-avatar-remove-btn" class="btn btn-danger btn-xs hidden" type="button">Kaldır</button>
                 </div>
                 <input id="profile-avatar-input" type="file" accept="image/png,image/jpeg,image/webp" class="hidden" />
@@ -395,6 +397,34 @@
             <span id="profile-view-color-dot" class="user-dot"></span>
           </div>
           <p id="profile-view-bio" class="profile-view-bio">Açıklama eklenmemiş.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- IMAGE CROP MODAL -->
+    <div id="crop-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="crop-modal-title">
+      <div class="modal-card crop-modal-card">
+        <div class="theme-modal-header">
+          <h2 id="crop-modal-title">Görseli Konumlandır</h2>
+          <button id="crop-close-btn" class="btn btn-outline btn-sm" type="button">Kapat</button>
+        </div>
+
+        <div class="crop-modal-body">
+          <p class="crop-hint">Görseli sürükleyerek istediğin yere taşı, yakınlaştırma çubuğu veya fare tekerleği ile büyüt.</p>
+          <div class="crop-stage-wrap">
+            <canvas id="crop-canvas" class="crop-canvas" width="480" height="165"></canvas>
+          </div>
+          <div class="crop-controls-row">
+            <label class="crop-zoom-label" for="crop-zoom-slider">Yakınlaştır</label>
+            <input id="crop-zoom-slider" class="crop-zoom-slider" type="range" min="1" max="3" step="0.01" value="1" />
+            <span id="crop-zoom-value" class="crop-zoom-value">1.00×</span>
+            <button id="crop-reset-btn" class="btn btn-outline btn-xs" type="button">Ortala</button>
+          </div>
+        </div>
+
+        <div class="theme-modal-footer">
+          <button id="crop-cancel-btn" class="btn btn-outline" type="button">İptal</button>
+          <button id="crop-apply-btn" class="btn btn-primary" type="button">Uygula</button>
         </div>
       </div>
     </div>
