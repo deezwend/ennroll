@@ -22,6 +22,43 @@ use uuid::Uuid;
 pub const DEFAULT_WS_PORT: u16 = 45454;
 pub const DISCOVERY_PORT: u16 = 45455;
 const SLICE_PALETTE_LEN: usize = 12;
+const MAX_NAME_CHARS: usize = 20;
+const MAX_BIO_CHARS: usize = 140;
+const MAX_AVATAR_BYTES: usize = 120 * 1024;
+const MAX_BANNER_BYTES: usize = 240 * 1024;
+
+fn sanitize_text(input: &str, max_chars: usize) -> String {
+    input
+        .replace("\r\n", "\n")
+        .trim()
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+fn sanitize_image_data_url(input: &str, max_bytes: usize) -> String {
+    let trimmed = input.trim();
+    if trimmed.is_empty() || trimmed.len() > max_bytes {
+        return String::new();
+    }
+    let allowed = [
+        "data:image/jpeg;base64,",
+        "data:image/jpg;base64,",
+        "data:image/png;base64,",
+        "data:image/webp;base64,",
+    ];
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(prefix) = allowed.iter().find(|p| lower.starts_with(**p)) {
+        let rest = &trimmed[prefix.len()..];
+        if rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        {
+            return trimmed.to_string();
+        }
+    }
+    String::new()
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -236,6 +273,9 @@ impl AppNetState {
         port: u16,
         user_name: String,
         user_color: String,
+        user_bio: String,
+        user_avatar: String,
+        user_banner: String,
     ) -> Result<(RoomState, String), String> {
         self.leave_room().await;
         self.ensure_discovery_listener(app.clone()).await;
@@ -261,12 +301,16 @@ impl AppNetState {
             host_id: host_user_id.clone(),
             port,
             elimination_mode: false,
+            ready_mode: false,
             is_spinning: false,
             users: vec![UserInfo {
                 id: host_user_id.clone(),
-                name: user_name.trim().to_string(),
+                name: sanitize_text(&user_name, MAX_NAME_CHARS),
                 color: user_color,
                 is_host: true,
+                bio: sanitize_text(&user_bio, MAX_BIO_CHARS),
+                avatar: sanitize_image_data_url(&user_avatar, MAX_AVATAR_BYTES),
+                banner: sanitize_image_data_url(&user_banner, MAX_BANNER_BYTES),
             }],
             options: Vec::new(),
             history: Vec::new(),
@@ -473,6 +517,9 @@ impl AppNetState {
         port: u16,
         user_name: String,
         user_color: String,
+        user_bio: String,
+        user_avatar: String,
+        user_banner: String,
     ) -> Result<String, String> {
         self.leave_room().await;
 
@@ -496,8 +543,11 @@ impl AppNetState {
 
         let join_msg = ClientMsg::Join {
             user_id: user_id.clone(),
-            name: user_name.trim().to_string(),
+            name: sanitize_text(&user_name, MAX_NAME_CHARS),
             color: user_color,
+            bio: sanitize_text(&user_bio, MAX_BIO_CHARS),
+            avatar: sanitize_image_data_url(&user_avatar, MAX_AVATAR_BYTES),
+            banner: sanitize_image_data_url(&user_banner, MAX_BANNER_BYTES),
         };
         let join_json = serde_json::to_string(&join_msg).map_err(|e| e.to_string())?;
         write
@@ -615,30 +665,55 @@ async fn apply_action(
                 user_id,
                 name,
                 color,
+                bio,
+                avatar,
+                banner,
             } => {
-                let clean = if name.trim().is_empty() {
+                let clean = sanitize_text(&name, MAX_NAME_CHARS);
+                let clean = if clean.is_empty() {
                     "Misafir".to_string()
                 } else {
-                    name.trim().to_string()
+                    clean
                 };
+                let clean_bio = sanitize_text(&bio, MAX_BIO_CHARS);
+                let clean_avatar = sanitize_image_data_url(&avatar, MAX_AVATAR_BYTES);
+                let clean_banner = sanitize_image_data_url(&banner, MAX_BANNER_BYTES);
                 if let Some(u) = st.users.iter_mut().find(|u| u.id == user_id) {
                     u.name = clean;
                     u.color = color;
+                    u.bio = clean_bio;
+                    u.avatar = clean_avatar;
+                    u.banner = clean_banner;
                 } else {
                     st.users.push(UserInfo {
                         id: user_id,
                         name: clean,
                         color,
                         is_host: false,
+                        bio: clean_bio,
+                        avatar: clean_avatar,
+                        banner: clean_banner,
                     });
                 }
             }
-            ClientMsg::UpdateProfile { name, color } => {
-                let clean = name.trim().to_string();
+            ClientMsg::UpdateProfile {
+                name,
+                color,
+                bio,
+                avatar,
+                banner,
+            } => {
+                let clean = sanitize_text(&name, MAX_NAME_CHARS);
                 if !clean.is_empty() {
+                    let clean_bio = sanitize_text(&bio, MAX_BIO_CHARS);
+                    let clean_avatar = sanitize_image_data_url(&avatar, MAX_AVATAR_BYTES);
+                    let clean_banner = sanitize_image_data_url(&banner, MAX_BANNER_BYTES);
                     if let Some(u) = st.users.iter_mut().find(|u| u.id == actor_id) {
                         u.name = clean.clone();
                         u.color = color.clone();
+                        u.bio = clean_bio;
+                        u.avatar = clean_avatar;
+                        u.banner = clean_banner;
                     }
                     for opt in st.options.iter_mut() {
                         if opt.author_id == actor_id {
@@ -649,7 +724,7 @@ async fn apply_action(
                 }
             }
             ClientMsg::AddOption { text } => {
-                if st.is_spinning {
+                if st.is_spinning || st.ready_mode {
                     return;
                 }
                 let clean = text.trim().to_string();
@@ -673,7 +748,7 @@ async fn apply_action(
                 });
             }
             ClientMsg::EditOption { id, text } => {
-                if st.is_spinning {
+                if st.is_spinning || st.ready_mode {
                     return;
                 }
                 let clean = text.trim().to_string();
@@ -685,19 +760,19 @@ async fn apply_action(
                 }
             }
             ClientMsg::DeleteOption { id } => {
-                if st.is_spinning {
+                if st.is_spinning || st.ready_mode {
                     return;
                 }
                 st.options.retain(|o| o.id != id);
             }
             ClientMsg::ClearOptions => {
-                if st.is_spinning {
+                if st.is_spinning || st.ready_mode {
                     return;
                 }
                 st.options.clear();
             }
             ClientMsg::LoadOptions { items, replace } => {
-                if st.is_spinning {
+                if st.is_spinning || st.ready_mode {
                     return;
                 }
                 if replace {
@@ -728,11 +803,31 @@ async fn apply_action(
             ClientMsg::SetEliminationMode { enabled } => {
                 st.elimination_mode = enabled;
             }
+            ClientMsg::SetReadyMode { enabled } => {
+                if st.is_spinning {
+                    return;
+                }
+                if enabled && st.options.len() < 2 {
+                    let err = ServerMsg::Error {
+                        message: "Hazır moda geçmek için en az 2 seçenek ekleyin.".to_string(),
+                    };
+                    let _ = app.emit("net_event", err);
+                    return;
+                }
+                st.ready_mode = enabled;
+            }
             ClientMsg::ClearHistory => {
                 st.history.clear();
             }
             ClientMsg::Spin => {
                 if st.is_spinning {
+                    return;
+                }
+                if !st.ready_mode {
+                    let err = ServerMsg::Error {
+                        message: "Çarkı çevirmek için önce hazır moda geçin.".to_string(),
+                    };
+                    let _ = app.emit("net_event", err);
                     return;
                 }
                 if st.options.len() < 2 {
@@ -802,6 +897,9 @@ async fn apply_action(
                 let before = st.options.len();
                 st.options.retain(|o| o.id != spin.target_option_id);
                 if st.options.len() < before {
+                    if st.options.len() < 2 {
+                        st.ready_mode = false;
+                    }
                     Some(spin.target_option_id.clone())
                 } else {
                     None

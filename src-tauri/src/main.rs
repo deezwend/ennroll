@@ -44,10 +44,22 @@ async fn start_host(
     port: Option<u16>,
     user_name: String,
     user_color: String,
+    user_bio: Option<String>,
+    user_avatar: Option<String>,
+    user_banner: Option<String>,
 ) -> Result<HostStartedPayload, String> {
     let p = port.unwrap_or(DEFAULT_WS_PORT);
     let (state, user_id) = net_state
-        .start_host(app, room_name, p, user_name, user_color)
+        .start_host(
+            app,
+            room_name,
+            p,
+            user_name,
+            user_color,
+            user_bio.unwrap_or_default(),
+            user_avatar.unwrap_or_default(),
+            user_banner.unwrap_or_default(),
+        )
         .await?;
     Ok(HostStartedPayload { state, user_id })
 }
@@ -60,10 +72,22 @@ async fn join_room(
     port: Option<u16>,
     user_name: String,
     user_color: String,
+    user_bio: Option<String>,
+    user_avatar: Option<String>,
+    user_banner: Option<String>,
 ) -> Result<JoinPayload, String> {
     let p = port.unwrap_or(DEFAULT_WS_PORT);
     let user_id = net_state
-        .join_room(app, host_ip, p, user_name, user_color)
+        .join_room(
+            app,
+            host_ip,
+            p,
+            user_name,
+            user_color,
+            user_bio.unwrap_or_default(),
+            user_avatar.unwrap_or_default(),
+            user_banner.unwrap_or_default(),
+        )
         .await?;
     Ok(JoinPayload { user_id })
 }

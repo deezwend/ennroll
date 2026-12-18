@@ -6,6 +6,12 @@ pub struct UserInfo {
     pub name: String,
     pub color: String,
     pub is_host: bool,
+    #[serde(default)]
+    pub bio: String,
+    #[serde(default)]
+    pub avatar: String,
+    #[serde(default)]
+    pub banner: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +55,8 @@ pub struct RoomState {
     pub host_id: String,
     pub port: u16,
     pub elimination_mode: bool,
+    #[serde(default)]
+    pub ready_mode: bool,
     pub is_spinning: bool,
     pub users: Vec<UserInfo>,
     pub options: Vec<WheelOption>,
@@ -62,10 +70,22 @@ pub enum ClientMsg {
         user_id: String,
         name: String,
         color: String,
+        #[serde(default)]
+        bio: String,
+        #[serde(default)]
+        avatar: String,
+        #[serde(default)]
+        banner: String,
     },
     UpdateProfile {
         name: String,
         color: String,
+        #[serde(default)]
+        bio: String,
+        #[serde(default)]
+        avatar: String,
+        #[serde(default)]
+        banner: String,
     },
     AddOption {
         text: String,
@@ -83,6 +103,9 @@ pub enum ClientMsg {
         replace: bool,
     },
     SetEliminationMode {
+        enabled: bool,
+    },
+    SetReadyMode {
         enabled: bool,
     },
     Spin,

@@ -72,6 +72,27 @@ select {
   user-select: text;
 }
 
+textarea {
+  font-family: var(--font);
+  font-size: var(--font-size);
+  background: var(--elevated);
+  color: var(--text);
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 9px 12px;
+  outline: none;
+  user-select: text;
+  resize: none;
+}
+
+textarea:focus {
+  border-color: var(--accent);
+}
+
+textarea::placeholder {
+  color: var(--placeholder);
+}
+
 input:focus,
 select:focus {
   border-color: var(--accent);
@@ -557,14 +578,38 @@ input::placeholder {
 .user-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   background: var(--elevated);
-  border: 2px solid var(--border);
-  border-radius: 6px;
-  padding: 4px 10px;
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 3px 10px 3px 4px;
   font-weight: 700;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
+  color: var(--text);
   white-space: nowrap;
+  cursor: pointer;
+}
+
+.user-pill:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+
+.user-pill-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 800;
+  color: #fffdf9;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background-size: cover;
+  background-position: center;
 }
 
 .user-dot {
@@ -664,7 +709,19 @@ input::placeholder {
 .wheel-controls {
   display: flex;
   align-items: center;
-  gap: 14px;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.lock-note {
+  background: var(--bg);
+  border: 2px solid var(--gold);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+  color: var(--gold);
 }
 
 .toggle-chip {
@@ -1392,6 +1449,239 @@ input::placeholder {
   background: var(--elevated);
   border-top: var(--border-w) solid var(--border);
   flex-shrink: 0;
+}
+
+/* PROFILE SYSTEM */
+.profile-banner-card {
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+  padding: 0;
+}
+
+.profile-banner-card:hover {
+  border-color: var(--border-strong);
+}
+
+.profile-card-banner {
+  height: 68px;
+  background-color: var(--elevated);
+  background-size: cover;
+  background-position: center;
+  position: relative;
+  border-bottom: var(--border-w) solid var(--border);
+}
+
+.profile-banner-scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.2);
+}
+
+.profile-card-content {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 18px 14px;
+  position: relative;
+}
+
+.profile-avatar {
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  color: #fffdf9;
+  background-color: var(--accent);
+  background-size: cover;
+  background-position: center;
+  border: 3px solid var(--surface);
+  flex-shrink: 0;
+  overflow: hidden;
+  user-select: none;
+}
+
+.profile-avatar-lg {
+  width: 68px;
+  height: 68px;
+  font-size: 26px;
+  margin-top: -36px;
+}
+
+.profile-avatar-xl {
+  width: 82px;
+  height: 82px;
+  font-size: 32px;
+  border-width: 4px;
+}
+
+.profile-card-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.profile-card-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.profile-card-name {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profile-card-bio {
+  font-size: var(--font-size-sm);
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profile-modal-card {
+  width: min(520px, 94vw);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: var(--border-w) solid var(--border-strong);
+}
+
+.profile-modal-body {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+}
+
+.profile-preview-shell {
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.profile-edit-banner {
+  height: 118px;
+  background-color: var(--elevated);
+  background-size: cover;
+  background-position: center;
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 10px;
+  border-bottom: var(--border-w) solid var(--border);
+}
+
+.profile-banner-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.profile-edit-avatar-row {
+  padding: 0 14px 14px;
+}
+
+.profile-avatar-edit-wrap {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  margin-top: -42px;
+}
+
+.profile-avatar-actions {
+  display: flex;
+  gap: 6px;
+  padding-bottom: 4px;
+}
+
+.profile-bio-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.profile-char-count {
+  font-size: var(--font-size-xs);
+  color: var(--placeholder);
+  font-weight: 700;
+}
+
+.profile-bio-textarea {
+  width: 100%;
+  line-height: 1.45;
+}
+
+/* PROFILE VIEW MODAL */
+.profile-view-card {
+  width: min(440px, 92vw);
+  overflow: hidden;
+  border: var(--border-w) solid var(--border-strong);
+}
+
+.profile-view-banner {
+  height: 124px;
+  background-color: var(--elevated);
+  background-size: cover;
+  background-position: center;
+  position: relative;
+  border-bottom: var(--border-w) solid var(--border);
+}
+
+.profile-view-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+}
+
+.profile-view-body {
+  padding: 0 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.profile-view-top {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-top: -42px;
+}
+
+.profile-view-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.profile-view-name-row h2 {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.profile-view-bio {
+  font-size: var(--font-size-sm);
+  color: var(--text-2);
+  background: var(--elevated);
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  min-height: 46px;
 }
 
 @media (max-width: 980px) {

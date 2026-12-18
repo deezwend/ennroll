@@ -23,7 +23,7 @@
             <span class="bm-pin"></span>
           </div>
           <h1>Ennroll</h1>
-          <span id="app-version" class="version-chip">v1.2.0</span>
+          <span id="app-version" class="version-chip">v1.3.0</span>
         </div>
         <div class="header-actions">
           <button id="lobby-theme-btn" class="btn btn-outline btn-icon" type="button" title="Tema Ayarları">
@@ -38,14 +38,22 @@
         </div>
       </header>
 
-      <section class="profile-strip card">
-        <div class="field-inline">
-          <label for="profile-name">Takma Ad</label>
-          <input id="profile-name" type="text" maxlength="20" placeholder="Adın" />
+      <section id="lobby-profile-card" class="profile-banner-card card" role="button" tabindex="0" title="Profili Düzenle">
+        <div id="lobby-profile-banner" class="profile-card-banner">
+          <div class="profile-banner-scrim"></div>
         </div>
-        <div class="field-inline">
-          <span class="label-text">Renk</span>
-          <div id="profile-colors" class="swatch-row"></div>
+        <div class="profile-card-content">
+          <div id="lobby-profile-avatar" class="profile-avatar profile-avatar-lg">
+            <span id="lobby-profile-initial">?</span>
+          </div>
+          <div class="profile-card-info">
+            <div class="profile-card-name-row">
+              <span id="lobby-profile-display-name" class="profile-card-name">Takma ad ekle</span>
+              <span id="lobby-profile-color-dot" class="user-dot"></span>
+            </div>
+            <p id="lobby-profile-bio" class="profile-card-bio">Profil fotoğrafı, kapak ve açıklama ekleyebilirsin.</p>
+          </div>
+          <button id="lobby-edit-profile-btn" class="btn btn-primary btn-sm" type="button">Profili Düzenle</button>
         </div>
       </section>
 
@@ -123,6 +131,7 @@
         <div class="topbar-users" id="room-users"></div>
 
         <div class="topbar-actions">
+          <button id="room-profile-btn" class="btn btn-outline btn-sm" type="button" title="Profili Düzenle">Profil</button>
           <button id="room-theme-btn" class="btn btn-outline btn-sm" type="button" title="Tema Ayarları">Tema</button>
           <button id="room-update-btn" class="btn btn-outline btn-sm" type="button" title="Güncelleme Denetle">Güncelle</button>
           <button id="room-mute-btn" class="btn btn-outline btn-sm" type="button">Ses Açık</button>
@@ -139,7 +148,8 @@
           </div>
 
           <div class="wheel-controls">
-            <button id="spin-btn" class="btn btn-primary btn-lg" type="button">Çarkı Çevir</button>
+            <button id="ready-mode-btn" class="btn btn-green btn-lg" type="button">Hazır Moda Geç</button>
+            <button id="spin-btn" class="btn btn-primary btn-lg" type="button" disabled>Çarkı Çevir</button>
             <label class="toggle-chip" for="elimination-toggle">
               <input id="elimination-toggle" type="checkbox" />
               <span>Otomatik Eleme</span>
@@ -164,8 +174,12 @@
           <div id="tab-options" class="tab-pane active">
             <form id="add-option-form" class="add-form">
               <input id="option-input" type="text" maxlength="48" placeholder="Seçenek yaz..." />
-              <button class="btn btn-primary" type="submit">Ekle</button>
+              <button id="add-option-btn" class="btn btn-primary" type="submit">Ekle</button>
             </form>
+
+            <div id="options-lock-note" class="lock-note hidden">
+              Hazır mod aktif — seçenek ekleme ve düzenleme kilitlendi.
+            </div>
 
             <div class="pane-toolbar">
               <span class="toolbar-label" id="options-summary">0 seçenek</span>
@@ -294,6 +308,93 @@
         <div class="theme-modal-footer">
           <button id="theme-reset-btn" class="btn btn-outline" type="button">Varsayılana Sıfırla</button>
           <button id="theme-done-btn" class="btn btn-primary" type="button">Tamam</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- PROFILE EDITOR MODAL -->
+    <div id="profile-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="profile-modal-title">
+      <div class="modal-card profile-modal-card">
+        <div class="theme-modal-header">
+          <h2 id="profile-modal-title">Profili Düzenle</h2>
+          <button id="profile-close-btn" class="btn btn-outline btn-sm" type="button">Kapat</button>
+        </div>
+
+        <div class="profile-modal-body">
+          <div class="profile-preview-shell">
+            <div id="profile-edit-banner" class="profile-edit-banner">
+              <div class="profile-banner-actions">
+                <button id="profile-banner-upload-btn" class="btn btn-outline btn-xs" type="button">Kapak Seç</button>
+                <button id="profile-banner-remove-btn" class="btn btn-danger btn-xs hidden" type="button">Kaldır</button>
+              </div>
+              <input id="profile-banner-input" type="file" accept="image/png,image/jpeg,image/webp" class="hidden" />
+            </div>
+
+            <div class="profile-edit-avatar-row">
+              <div class="profile-avatar-edit-wrap">
+                <div id="profile-edit-avatar" class="profile-avatar profile-avatar-xl">
+                  <span id="profile-edit-initial">?</span>
+                </div>
+                <div class="profile-avatar-actions">
+                  <button id="profile-avatar-upload-btn" class="btn btn-outline btn-xs" type="button">Fotoğraf Seç</button>
+                  <button id="profile-avatar-remove-btn" class="btn btn-danger btn-xs hidden" type="button">Kaldır</button>
+                </div>
+                <input id="profile-avatar-input" type="file" accept="image/png,image/jpeg,image/webp" class="hidden" />
+              </div>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="profile-name">Takma Ad</label>
+            <input id="profile-name" type="text" maxlength="20" placeholder="Adın" />
+          </div>
+
+          <div class="form-group">
+            <div class="profile-bio-head">
+              <label for="profile-bio-input">Profil Açıklaması</label>
+              <span id="profile-bio-count" class="profile-char-count">0/140</span>
+            </div>
+            <textarea
+              id="profile-bio-input"
+              class="profile-bio-textarea"
+              rows="3"
+              maxlength="140"
+              placeholder="Kendinden kısaca bahset..."
+            ></textarea>
+          </div>
+
+          <div class="form-group">
+            <span class="label-text">Renk</span>
+            <div id="profile-colors" class="swatch-row"></div>
+          </div>
+        </div>
+
+        <div class="theme-modal-footer">
+          <button id="profile-cancel-btn" class="btn btn-outline" type="button">İptal</button>
+          <button id="profile-save-btn" class="btn btn-primary" type="button">Kaydet</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- PROFILE VIEW MODAL -->
+    <div id="profile-view-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="profile-view-name">
+      <div class="modal-card profile-view-card">
+        <div id="profile-view-banner" class="profile-view-banner">
+          <button id="profile-view-close-btn" class="btn btn-outline btn-xs profile-view-close" type="button">Kapat</button>
+        </div>
+        <div class="profile-view-body">
+          <div class="profile-view-top">
+            <div id="profile-view-avatar" class="profile-avatar profile-avatar-xl">
+              <span id="profile-view-initial">?</span>
+            </div>
+            <button id="profile-view-edit-btn" class="btn btn-primary btn-sm hidden" type="button">Profili Düzenle</button>
+          </div>
+          <div class="profile-view-name-row">
+            <h2 id="profile-view-name">-</h2>
+            <span id="profile-view-role" class="badge badge-ok hidden">Kurucu</span>
+            <span id="profile-view-color-dot" class="user-dot"></span>
+          </div>
+          <p id="profile-view-bio" class="profile-view-bio">Açıklama eklenmemiş.</p>
         </div>
       </div>
     </div>

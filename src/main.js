@@ -21,6 +21,13 @@ import {
   THEME_PRESETS,
 } from './theme.js';
 import { launchConfetti, SLICE_COLORS, USER_COLORS, WheelRenderer } from './wheel.js';
+import {
+  getInitialLetter,
+  loadProfile,
+  processImageFile,
+  PROFILE_LIMITS,
+  saveProfile,
+} from './profile.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -33,6 +40,40 @@ const els = {
   roomMuteBtn: $('room-mute-btn'),
   profileName: $('profile-name'),
   profileColors: $('profile-colors'),
+  lobbyProfileCard: $('lobby-profile-card'),
+  lobbyProfileBanner: $('lobby-profile-banner'),
+  lobbyProfileAvatar: $('lobby-profile-avatar'),
+  lobbyProfileInitial: $('lobby-profile-initial'),
+  lobbyProfileDisplayName: $('lobby-profile-display-name'),
+  lobbyProfileColorDot: $('lobby-profile-color-dot'),
+  lobbyProfileBio: $('lobby-profile-bio'),
+  lobbyEditProfileBtn: $('lobby-edit-profile-btn'),
+  roomProfileBtn: $('room-profile-btn'),
+  profileModal: $('profile-modal'),
+  profileCloseBtn: $('profile-close-btn'),
+  profileCancelBtn: $('profile-cancel-btn'),
+  profileSaveBtn: $('profile-save-btn'),
+  profileEditBanner: $('profile-edit-banner'),
+  profileBannerUploadBtn: $('profile-banner-upload-btn'),
+  profileBannerRemoveBtn: $('profile-banner-remove-btn'),
+  profileBannerInput: $('profile-banner-input'),
+  profileEditAvatar: $('profile-edit-avatar'),
+  profileEditInitial: $('profile-edit-initial'),
+  profileAvatarUploadBtn: $('profile-avatar-upload-btn'),
+  profileAvatarRemoveBtn: $('profile-avatar-remove-btn'),
+  profileAvatarInput: $('profile-avatar-input'),
+  profileBioInput: $('profile-bio-input'),
+  profileBioCount: $('profile-bio-count'),
+  profileViewModal: $('profile-view-modal'),
+  profileViewBanner: $('profile-view-banner'),
+  profileViewCloseBtn: $('profile-view-close-btn'),
+  profileViewAvatar: $('profile-view-avatar'),
+  profileViewInitial: $('profile-view-initial'),
+  profileViewEditBtn: $('profile-view-edit-btn'),
+  profileViewName: $('profile-view-name'),
+  profileViewRole: $('profile-view-role'),
+  profileViewColorDot: $('profile-view-color-dot'),
+  profileViewBio: $('profile-view-bio'),
   hostRoomName: $('host-room-name'),
   hostPort: $('host-port'),
   radminBadge: $('radmin-badge'),
@@ -54,6 +95,7 @@ const els = {
   wheelCanvas: $('wheel-canvas'),
   wheelPointer: $('wheel-pointer'),
   wheelCenterBtn: $('wheel-center-btn'),
+  readyModeBtn: $('ready-mode-btn'),
   spinBtn: $('spin-btn'),
   eliminationToggle: $('elimination-toggle'),
   spinStatusBar: $('spin-status-bar'),
@@ -62,6 +104,8 @@ const els = {
   optionsSummary: $('options-summary'),
   addOptionForm: $('add-option-form'),
   optionInput: $('option-input'),
+  addOptionBtn: $('add-option-btn'),
+  optionsLockNote: $('options-lock-note'),
   clearOptionsBtn: $('clear-options-btn'),
   optionsList: $('options-list'),
   saveListForm: $('save-list-form'),
@@ -106,9 +150,16 @@ const els = {
   themeColorGrid: $('theme-color-grid'),
 };
 
+const initialProfile = loadProfile(localStorage, USER_COLORS[0]);
+
 const appState = {
-  userName: localStorage.getItem('ennroll_name') || '',
-  userColor: localStorage.getItem('ennroll_color') || USER_COLORS[0],
+  userName: initialProfile.name,
+  userColor: initialProfile.color,
+  userBio: initialProfile.bio,
+  userAvatar: initialProfile.avatar,
+  userBanner: initialProfile.banner,
+  myUserId: null,
+  profileDraft: { ...initialProfile },
   lastJoinIp: localStorage.getItem('ennroll_join_ip') || '',
   lastJoinPort: localStorage.getItem('ennroll_join_port') || '45454',
   networkIps: [],
@@ -146,27 +197,189 @@ function updateMuteButtons() {
   els.roomMuteBtn.textContent = label;
 }
 
+function applyAvatarElement(avatarEl, initialEl, { avatar, name, color }) {
+  if (!avatarEl) return;
+  if (avatar) {
+    avatarEl.style.backgroundImage = `url("${avatar}")`;
+    avatarEl.style.backgroundColor = color || USER_COLORS[0];
+    if (initialEl) initialEl.textContent = '';
+  } else {
+    avatarEl.style.backgroundImage = '';
+    avatarEl.style.backgroundColor = color || USER_COLORS[0];
+    if (initialEl) initialEl.textContent = getInitialLetter(name);
+  }
+}
+
+function applyBannerElement(bannerEl, { banner, color }) {
+  if (!bannerEl) return;
+  if (banner) {
+    bannerEl.style.backgroundImage = `url("${banner}")`;
+    bannerEl.style.backgroundColor = color || 'var(--elevated)';
+  } else {
+    bannerEl.style.backgroundImage = '';
+    bannerEl.style.backgroundColor = color || USER_COLORS[0];
+  }
+}
+
+function renderLobbyProfileCard() {
+  applyBannerElement(els.lobbyProfileBanner, {
+    banner: appState.userBanner,
+    color: appState.userColor,
+  });
+  applyAvatarElement(els.lobbyProfileAvatar, els.lobbyProfileInitial, {
+    avatar: appState.userAvatar,
+    name: appState.userName,
+    color: appState.userColor,
+  });
+  els.lobbyProfileDisplayName.textContent = appState.userName || 'Takma ad ekle';
+  els.lobbyProfileColorDot.style.background = appState.userColor;
+  els.lobbyProfileBio.textContent =
+    appState.userBio || 'Profil fotoğrafı, kapak ve açıklama ekleyebilirsin.';
+}
+
 function saveProfilePrefs() {
-  appState.userName = els.profileName.value.trim();
-  localStorage.setItem('ennroll_name', appState.userName);
-  localStorage.setItem('ennroll_color', appState.userColor);
+  const saved = saveProfile(
+    {
+      name: appState.userName,
+      color: appState.userColor,
+      bio: appState.userBio,
+      avatar: appState.userAvatar,
+      banner: appState.userBanner,
+    },
+    localStorage,
+    USER_COLORS[0]
+  );
+  appState.userName = saved.name;
+  appState.userColor = saved.color;
+  appState.userBio = saved.bio;
+  appState.userAvatar = saved.avatar;
+  appState.userBanner = saved.banner;
+  renderLobbyProfileCard();
 }
 
 function renderColorSwatches() {
   els.profileColors.innerHTML = '';
+  const activeColor = appState.profileDraft.color;
   USER_COLORS.forEach((color) => {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'swatch' + (appState.userColor === color ? ' selected' : '');
+    btn.className = 'swatch' + (activeColor === color ? ' selected' : '');
     btn.style.background = color;
     btn.title = color;
     btn.addEventListener('click', () => {
-      appState.userColor = color;
-      localStorage.setItem('ennroll_color', color);
+      appState.profileDraft.color = color;
       renderColorSwatches();
+      renderProfileEditorPreview();
     });
     els.profileColors.appendChild(btn);
   });
+}
+
+function renderProfileEditorPreview() {
+  const draft = appState.profileDraft;
+  applyBannerElement(els.profileEditBanner, {
+    banner: draft.banner,
+    color: draft.color,
+  });
+  applyAvatarElement(els.profileEditAvatar, els.profileEditInitial, {
+    avatar: draft.avatar,
+    name: draft.name,
+    color: draft.color,
+  });
+  els.profileBannerRemoveBtn.classList.toggle('hidden', !draft.banner);
+  els.profileAvatarRemoveBtn.classList.toggle('hidden', !draft.avatar);
+  els.profileBioCount.textContent = `${draft.bio.length}/${PROFILE_LIMITS.bioMax}`;
+}
+
+function openProfileModal({ focusName = false } = {}) {
+  appState.profileDraft = {
+    name: appState.userName,
+    color: appState.userColor,
+    bio: appState.userBio,
+    avatar: appState.userAvatar,
+    banner: appState.userBanner,
+  };
+  els.profileName.value = appState.profileDraft.name;
+  els.profileBioInput.value = appState.profileDraft.bio;
+  renderColorSwatches();
+  renderProfileEditorPreview();
+  els.profileModal.classList.remove('hidden');
+  if (focusName) {
+    setTimeout(() => els.profileName.focus(), 0);
+  }
+}
+
+function closeProfileModal() {
+  els.profileModal.classList.add('hidden');
+}
+
+async function handleSaveProfile() {
+  const cleanName = els.profileName.value.trim().slice(0, PROFILE_LIMITS.nameMax);
+  if (!cleanName) {
+    showToast('Lütfen bir takma ad gir.', true);
+    els.profileName.focus();
+    return;
+  }
+
+  appState.userName = cleanName;
+  appState.userColor = appState.profileDraft.color;
+  appState.userBio = els.profileBioInput.value.replace(/\r\n/g, '\n').trim().slice(0, PROFILE_LIMITS.bioMax);
+  appState.userAvatar = appState.profileDraft.avatar;
+  appState.userBanner = appState.profileDraft.banner;
+
+  saveProfilePrefs();
+  closeProfileModal();
+
+  if (appState.roomState) {
+    await sendAction({
+      type: 'update_profile',
+      name: appState.userName,
+      color: appState.userColor,
+      bio: appState.userBio,
+      avatar: appState.userAvatar,
+      banner: appState.userBanner,
+    });
+  }
+  showToast('Profil güncellendi');
+}
+
+function openProfileViewModal(user) {
+  if (!user) return;
+  applyBannerElement(els.profileViewBanner, {
+    banner: user.banner || '',
+    color: user.color,
+  });
+  applyAvatarElement(els.profileViewAvatar, els.profileViewInitial, {
+    avatar: user.avatar || '',
+    name: user.name,
+    color: user.color,
+  });
+  els.profileViewName.textContent = user.name || 'Misafir';
+  els.profileViewRole.classList.toggle('hidden', !user.is_host);
+  els.profileViewColorDot.style.background = user.color || USER_COLORS[0];
+  els.profileViewBio.textContent = user.bio && user.bio.trim() ? user.bio : 'Açıklama eklenmemiş.';
+  const isMe = Boolean(appState.myUserId && user.id === appState.myUserId);
+  els.profileViewEditBtn.classList.toggle('hidden', !isMe);
+  els.profileViewModal.classList.remove('hidden');
+}
+
+function closeProfileViewModal() {
+  els.profileViewModal.classList.add('hidden');
+}
+
+async function handleProfileImageSelected(file, kind) {
+  if (!file) return;
+  try {
+    const dataUrl = await processImageFile(file, kind);
+    if (kind === 'avatar') {
+      appState.profileDraft.avatar = dataUrl;
+    } else {
+      appState.profileDraft.banner = dataUrl;
+    }
+    renderProfileEditorPreview();
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : 'Görsel yüklenemedi.', true);
+  }
 }
 
 async function copyText(text, successMsg = 'Kopyalandı') {
@@ -272,13 +485,12 @@ async function scanRooms() {
 }
 
 function ensureNickname() {
-  const name = els.profileName.value.trim();
+  const name = appState.userName.trim();
   if (!name) {
     showToast('Önce bir takma ad gir.', true);
-    els.profileName.focus();
+    openProfileModal({ focusName: true });
     return null;
   }
-  saveProfilePrefs();
   return name;
 }
 
@@ -295,8 +507,12 @@ async function handleCreateRoom() {
       port,
       userName: name,
       userColor: appState.userColor,
+      userBio: appState.userBio,
+      userAvatar: appState.userAvatar,
+      userBanner: appState.userBanner,
     });
     appState.isHost = true;
+    appState.myUserId = payload.user_id || null;
     const ipPart = appState.selectedIp || '127.0.0.1';
     appState.roomIpForCopy = `${ipPart}:${port}`;
     enterRoomView();
@@ -326,13 +542,17 @@ async function handleJoinRoom() {
   els.joinRoomBtn.disabled = true;
   els.joinRoomBtn.textContent = 'Bağlanıyor...';
   try {
-    await invoke('join_room', {
+    const payload = await invoke('join_room', {
       hostIp,
       port,
       userName: name,
       userColor: appState.userColor,
+      userBio: appState.userBio,
+      userAvatar: appState.userAvatar,
+      userBanner: appState.userBanner,
     });
     appState.isHost = false;
+    appState.myUserId = payload?.user_id || null;
     appState.roomIpForCopy = `${hostIp}:${port}`;
     enterRoomView();
     showToast('Odaya bağlanıldı!');
@@ -354,10 +574,12 @@ function enterRoomView() {
 async function handleLeaveRoom() {
   await invoke('leave_room').catch(() => {});
   appState.roomState = null;
+  appState.myUserId = null;
   appState.activeSpin = null;
   appState.localSpinAnimating = false;
   appState.editingOptionId = null;
   closeWinnerModal();
+  closeProfileViewModal();
   els.roomView.classList.add('hidden');
   els.lobbyView.classList.remove('hidden');
   refreshNetworkIps();
@@ -379,35 +601,62 @@ function applyRoomState(state) {
   els.historyCount.textContent = String(state.history.length);
   els.optionsSummary.textContent = `${state.options.length} seçenek`;
 
-  const locked = Boolean(state.is_spinning || appState.localSpinAnimating);
-  els.spinBtn.disabled = locked || state.options.length < 2;
-  els.wheelCenterBtn.disabled = locked || state.options.length < 2;
-  els.optionInput.disabled = locked;
-  els.clearOptionsBtn.disabled = locked || state.options.length === 0;
+  const isSpinning = Boolean(state.is_spinning || appState.localSpinAnimating);
+  const readyMode = Boolean(state.ready_mode);
+  const optionsLocked = isSpinning || readyMode;
+  const canSpin = !isSpinning && readyMode && state.options.length >= 2;
+
+  els.readyModeBtn.disabled = isSpinning || (!readyMode && state.options.length < 2);
+  els.readyModeBtn.textContent = readyMode ? 'Düzenlemeye Dön' : 'Hazır Moda Geç';
+  els.readyModeBtn.classList.toggle('btn-green', !readyMode);
+  els.readyModeBtn.classList.toggle('btn-outline', readyMode);
+  els.readyModeBtn.title = !readyMode && state.options.length < 2 ? 'En az 2 seçenek ekleyin' : '';
+
+  els.spinBtn.disabled = !canSpin;
+  els.spinBtn.title = !readyMode ? 'Önce hazır moda geçin' : '';
+  els.wheelCenterBtn.disabled = !canSpin;
+  els.wheelCenterBtn.textContent = readyMode ? 'ÇEVİR' : 'KİLİTLİ';
+  els.wheelCenterBtn.title = !readyMode ? 'Önce hazır moda geçin' : '';
+
+  els.optionInput.disabled = optionsLocked;
+  els.addOptionBtn.disabled = optionsLocked;
+  els.clearOptionsBtn.disabled = optionsLocked || state.options.length === 0;
+  els.optionsLockNote.classList.toggle('hidden', !readyMode);
+  if (optionsLocked) {
+    appState.editingOptionId = null;
+  }
 
   if (!appState.localSpinAnimating) {
     wheel.setOptions(state.options);
   }
 
   renderUsers(state.users);
-  renderOptions(state.options, locked);
+  renderOptions(state.options, optionsLocked);
+  renderSavedLists();
   renderHistory(state.history);
 }
 
 function renderUsers(users) {
   els.roomUsers.innerHTML = '';
   users.forEach((u) => {
-    const pill = document.createElement('div');
+    const pill = document.createElement('button');
+    pill.type = 'button';
     pill.className = 'user-pill';
+    pill.title = 'Profili görüntüle';
 
-    const dot = document.createElement('span');
-    dot.className = 'user-dot';
-    dot.style.background = u.color;
+    const avatar = document.createElement('span');
+    avatar.className = 'user-pill-avatar';
+    applyAvatarElement(avatar, avatar, {
+      avatar: u.avatar || '',
+      name: u.name,
+      color: u.color,
+    });
 
     const text = document.createElement('span');
     text.textContent = u.is_host ? `${u.name} (Kurucu)` : u.name;
 
-    pill.append(dot, text);
+    pill.append(avatar, text);
+    pill.addEventListener('click', () => openProfileViewModal(u));
     els.roomUsers.appendChild(pill);
   });
 }
@@ -600,10 +849,18 @@ function renderSavedLists() {
     const actions = document.createElement('div');
     actions.className = 'saved-list-actions';
 
+    const optionsLocked = Boolean(
+      appState.roomState &&
+        (appState.roomState.is_spinning ||
+          appState.roomState.ready_mode ||
+          appState.localSpinAnimating)
+    );
+
     const loadBtn = document.createElement('button');
     loadBtn.type = 'button';
     loadBtn.className = 'btn btn-primary btn-xs';
     loadBtn.textContent = 'Yükle';
+    loadBtn.disabled = optionsLocked;
     loadBtn.addEventListener('click', () => {
       sendAction({ type: 'load_options', items: list.items, replace: true });
       switchTab('options');
@@ -614,6 +871,7 @@ function renderSavedLists() {
     appendBtn.type = 'button';
     appendBtn.className = 'btn btn-outline btn-xs';
     appendBtn.textContent = '+ Ekle';
+    appendBtn.disabled = optionsLocked;
     appendBtn.addEventListener('click', () => {
       sendAction({ type: 'load_options', items: list.items, replace: false });
       switchTab('options');
@@ -669,6 +927,8 @@ function openWinnerModal(spin, wasAutoEliminated) {
 
   els.winnerSpinner.textContent = `Çeviren: ${spin.spinner_name}`;
 
+  const readyMode = Boolean(appState.roomState && appState.roomState.ready_mode);
+
   if (wasAutoEliminated) {
     els.winnerEliminatedNote.classList.remove('hidden');
     els.winnerEliminateBtn.classList.add('hidden');
@@ -677,10 +937,10 @@ function openWinnerModal(spin, wasAutoEliminated) {
     const stillExists =
       appState.roomState &&
       appState.roomState.options.some((o) => o.id === spin.target_option_id);
-    els.winnerEliminateBtn.classList.toggle('hidden', !stillExists);
+    els.winnerEliminateBtn.classList.toggle('hidden', !stillExists || readyMode);
   }
 
-  const canRespin = appState.roomState && appState.roomState.options.length >= 2;
+  const canRespin = readyMode && appState.roomState && appState.roomState.options.length >= 2;
   els.winnerRespinBtn.disabled = !canRespin;
 
   els.winnerModal.classList.remove('hidden');
@@ -691,11 +951,76 @@ function closeWinnerModal() {
 }
 
 // Event bindings
-els.profileName.value = appState.userName;
 els.joinIp.value = appState.lastJoinIp;
 els.joinPort.value = appState.lastJoinPort;
-renderColorSwatches();
+renderLobbyProfileCard();
 updateMuteButtons();
+
+els.lobbyProfileCard.addEventListener('click', () => openProfileModal());
+els.lobbyProfileCard.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    openProfileModal();
+  }
+});
+els.lobbyEditProfileBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  openProfileModal();
+});
+els.roomProfileBtn.addEventListener('click', () => openProfileModal());
+
+els.profileCloseBtn.addEventListener('click', closeProfileModal);
+els.profileCancelBtn.addEventListener('click', closeProfileModal);
+els.profileSaveBtn.addEventListener('click', handleSaveProfile);
+els.profileModal.addEventListener('click', (e) => {
+  if (e.target === els.profileModal) closeProfileModal();
+});
+
+els.profileName.addEventListener('input', () => {
+  appState.profileDraft.name = els.profileName.value;
+  renderProfileEditorPreview();
+});
+els.profileName.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    handleSaveProfile();
+  }
+});
+els.profileBioInput.addEventListener('input', () => {
+  appState.profileDraft.bio = els.profileBioInput.value;
+  renderProfileEditorPreview();
+});
+
+els.profileAvatarUploadBtn.addEventListener('click', () => els.profileAvatarInput.click());
+els.profileAvatarInput.addEventListener('change', async () => {
+  const file = els.profileAvatarInput.files?.[0];
+  els.profileAvatarInput.value = '';
+  await handleProfileImageSelected(file, 'avatar');
+});
+els.profileAvatarRemoveBtn.addEventListener('click', () => {
+  appState.profileDraft.avatar = '';
+  renderProfileEditorPreview();
+});
+
+els.profileBannerUploadBtn.addEventListener('click', () => els.profileBannerInput.click());
+els.profileBannerInput.addEventListener('change', async () => {
+  const file = els.profileBannerInput.files?.[0];
+  els.profileBannerInput.value = '';
+  await handleProfileImageSelected(file, 'banner');
+});
+els.profileBannerRemoveBtn.addEventListener('click', () => {
+  appState.profileDraft.banner = '';
+  renderProfileEditorPreview();
+});
+
+els.profileViewCloseBtn.addEventListener('click', closeProfileViewModal);
+els.profileViewModal.addEventListener('click', (e) => {
+  if (e.target === els.profileViewModal) closeProfileViewModal();
+});
+els.profileViewEditBtn.addEventListener('click', () => {
+  closeProfileViewModal();
+  openProfileModal();
+});
 
 els.lobbyMuteBtn.addEventListener('click', () => {
   toggleMute();
@@ -732,6 +1057,11 @@ els.roomCopyIpBtn.addEventListener('click', () => {
 
 els.leaveRoomBtn.addEventListener('click', handleLeaveRoom);
 
+els.readyModeBtn.addEventListener('click', () => {
+  const next = !Boolean(appState.roomState?.ready_mode);
+  sendAction({ type: 'set_ready_mode', enabled: next });
+});
+
 els.spinBtn.addEventListener('click', () => sendAction({ type: 'spin' }));
 els.wheelCenterBtn.addEventListener('click', () => sendAction({ type: 'spin' }));
 
@@ -741,6 +1071,7 @@ els.eliminationToggle.addEventListener('change', () => {
 
 els.addOptionForm.addEventListener('submit', (e) => {
   e.preventDefault();
+  if (appState.roomState?.ready_mode || appState.roomState?.is_spinning) return;
   const val = els.optionInput.value.trim();
   if (!val) return;
   sendAction({ type: 'add_option', text: val });
@@ -1025,7 +1356,12 @@ els.themeResetBtn.addEventListener('click', () => {
   showToast('Tema varsayılana sıfırlandı');
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !els.themeModal.classList.contains('hidden')) {
+  if (e.key !== 'Escape') return;
+  if (!els.profileViewModal.classList.contains('hidden')) {
+    closeProfileViewModal();
+  } else if (!els.profileModal.classList.contains('hidden')) {
+    closeProfileModal();
+  } else if (!els.themeModal.classList.contains('hidden')) {
     closeThemeModal();
   }
 });
