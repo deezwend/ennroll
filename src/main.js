@@ -6,6 +6,7 @@ import {
   formatBytes,
   formatProgressLabel,
   formatUpdateSummary,
+  renderReleaseNotesHtml,
   shouldAutoCheck,
 } from './updater.js';
 import {
@@ -30,6 +31,11 @@ import {
   saveProfile,
   validateAndReadImageFile,
 } from './profile.js';
+import {
+  createReconnectController,
+  formatRoomAddress,
+  isValidPersistedSession,
+} from './session.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -192,6 +198,7 @@ const appState = {
   networkIps: [],
   selectedIp: '',
   isHost: false,
+  reconnectTarget: null,
   roomIpForCopy: '',
   roomState: null,
   savedLists: [],
@@ -207,6 +214,14 @@ const appState = {
 
 const wheel = new WheelRenderer(els.wheelCanvas, els.wheelPointer);
 let toastTimer = null;
+
+const reconnectController = createReconnectController({
+  onReconnect: async () => {
+    const target = appState.reconnectTarget;
+    if (!target) return true;
+    return connectClientSession(target, { silent: true });
+  },
+});
 
 function showToast(message, isError = false) {
   els.toast.textContent = message;
@@ -633,6 +648,8 @@ async function handleCreateRoom() {
 
   els.createRoomBtn.disabled = true;
   try {
+    reconnectController.stop();
+    appState.reconnectTarget = null;
     const payload = await invoke('start_host', {
       roomName,
       port,
@@ -644,8 +661,7 @@ async function handleCreateRoom() {
     });
     appState.isHost = true;
     appState.myUserId = payload.user_id || null;
-    const ipPart = appState.selectedIp || '127.0.0.1';
-    appState.roomIpForCopy = `${ipPart}:${port}`;
+    appState.roomIpForCopy = formatRoomAddress(appState.selectedIp, port);
     enterRoomView();
     applyRoomState(payload.state);
     showToast('Oda açıldı!');
@@ -653,6 +669,40 @@ async function handleCreateRoom() {
     showToast(String(err), true);
   } finally {
     els.createRoomBtn.disabled = false;
+  }
+}
+
+async function connectClientSession(target, { silent = false } = {}) {
+  const name = appState.userName.trim() || 'Misafir';
+  try {
+    const payload = await invoke('join_room', {
+      hostIp: target.hostIp,
+      port: target.port,
+      userName: name,
+      userColor: appState.userColor,
+      userBio: appState.userBio,
+      userAvatar: appState.userAvatar,
+      userBanner: appState.userBanner,
+      userId: target.userId || null,
+    });
+    appState.isHost = false;
+    appState.myUserId = payload?.user_id || target.userId || null;
+    appState.reconnectTarget = {
+      hostIp: target.hostIp,
+      port: target.port,
+      userId: appState.myUserId,
+    };
+    appState.roomIpForCopy = formatRoomAddress(target.hostIp, target.port);
+    enterRoomView();
+    if (!silent) {
+      showToast('Odaya bağlanıldı!');
+    }
+    return true;
+  } catch (err) {
+    if (!silent) {
+      showToast(String(err), true);
+    }
+    return false;
   }
 }
 
@@ -669,26 +719,21 @@ async function handleJoinRoom() {
 
   localStorage.setItem('ennroll_join_ip', hostIp);
   localStorage.setItem('ennroll_join_port', String(port));
+  reconnectController.stop();
 
   els.joinRoomBtn.disabled = true;
   els.joinRoomBtn.textContent = 'Bağlanıyor...';
   try {
-    const payload = await invoke('join_room', {
+    const ok = await connectClientSession({
       hostIp,
       port,
-      userName: name,
-      userColor: appState.userColor,
-      userBio: appState.userBio,
-      userAvatar: appState.userAvatar,
-      userBanner: appState.userBanner,
+      userId: appState.reconnectTarget?.hostIp === hostIp && appState.reconnectTarget?.port === port
+        ? appState.reconnectTarget.userId
+        : null,
     });
-    appState.isHost = false;
-    appState.myUserId = payload?.user_id || null;
-    appState.roomIpForCopy = `${hostIp}:${port}`;
-    enterRoomView();
-    showToast('Odaya bağlanıldı!');
-  } catch (err) {
-    showToast(String(err), true);
+    if (ok) {
+      reconnectController.stop();
+    }
   } finally {
     els.joinRoomBtn.disabled = false;
     els.joinRoomBtn.textContent = 'Bağlan';
@@ -702,18 +747,72 @@ function enterRoomView() {
   loadSavedLists();
 }
 
-async function handleLeaveRoom() {
-  await invoke('leave_room').catch(() => {});
+function resetLocalRoomUi() {
   appState.roomState = null;
   appState.myUserId = null;
   appState.activeSpin = null;
   appState.localSpinAnimating = false;
   appState.editingOptionId = null;
+  els.spinStatusBar.classList.add('hidden');
   closeWinnerModal();
   closeProfileViewModal();
   els.roomView.classList.add('hidden');
   els.lobbyView.classList.remove('hidden');
   refreshNetworkIps();
+}
+
+function handleUnexpectedDisconnect(message) {
+  resetLocalRoomUi();
+  if (appState.reconnectTarget) {
+    showToast(`${message || 'Bağlantı koptu.'} Yeniden bağlanılıyor...`, true);
+    reconnectController.start();
+  } else {
+    showToast(message || 'Bağlantı kesildi', true);
+  }
+}
+
+async function handleLeaveRoom() {
+  reconnectController.stop();
+  appState.reconnectTarget = null;
+  appState.isHost = false;
+  await invoke('leave_room').catch(() => {});
+  resetLocalRoomUi();
+}
+
+async function tryRestoreSession() {
+  try {
+    const saved = await invoke('get_persisted_session');
+    if (!isValidPersistedSession(saved)) return;
+
+    if (saved.role === 'host') {
+      const payload = await invoke('restore_host_session');
+      if (!payload) return;
+      appState.isHost = true;
+      appState.myUserId = payload.user_id || null;
+      appState.roomIpForCopy = formatRoomAddress(appState.selectedIp, payload.state.port);
+      enterRoomView();
+      applyRoomState(payload.state);
+      showToast('Açık odan geri yüklendi!');
+    } else if (saved.role === 'client') {
+      const target = {
+        hostIp: saved.host_ip,
+        port: saved.port,
+        userId: saved.user_id || null,
+      };
+      appState.reconnectTarget = target;
+      els.joinIp.value = target.hostIp;
+      els.joinPort.value = String(target.port);
+      const ok = await connectClientSession(target, { silent: true });
+      if (ok) {
+        showToast('Odaya otomatik yeniden bağlanıldı!');
+      } else {
+        showToast('Kayıtlı odaya yeniden bağlanılıyor...');
+        reconnectController.start();
+      }
+    }
+  } catch (err) {
+    showToast(`Oda geri yüklenemedi: ${String(err)}`, true);
+  }
 }
 
 async function sendAction(action) {
@@ -1319,8 +1418,7 @@ listen('rooms_updated', (event) => {
 });
 
 listen('net_disconnected', (event) => {
-  showToast(event.payload || 'Bağlantı kesildi', true);
-  handleLeaveRoom();
+  handleUnexpectedDisconnect(event.payload);
 });
 
 listen('net_event', (event) => {
@@ -1388,7 +1486,7 @@ function openUpdateModal(info) {
     els.updateSizeChip.classList.add('hidden');
   }
   els.updateVerifyChip.classList.toggle('hidden', !info.sha256);
-  els.updateNotes.textContent = info.release_notes || 'Bu sürüm için sürüm notu eklenmemiş.';
+  els.updateNotes.innerHTML = renderReleaseNotesHtml(info.release_notes);
   els.updateProgressWrap.classList.add('hidden');
   els.updateProgressFill.style.width = '0%';
   els.updateProgressText.textContent = 'İndiriliyor...';
@@ -1712,7 +1810,9 @@ function closeThemeModal() {
 // Initial load
 applyCurrentTheme({ persist: false });
 loadAppVersion();
-refreshNetworkIps();
+refreshNetworkIps().then(() => {
+  tryRestoreSession();
+});
 scanRooms();
 if (shouldAutoCheck(localStorage.getItem('ennroll_last_update_check'))) {
   checkForUpdates({ manual: false });

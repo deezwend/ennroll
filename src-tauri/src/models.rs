@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UserInfo {
     pub id: String,
     pub name: String,
@@ -14,7 +14,7 @@ pub struct UserInfo {
     pub banner: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WheelOption {
     pub id: String,
     pub text: String,
@@ -24,7 +24,7 @@ pub struct WheelOption {
     pub color_index: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HistoryEntry {
     pub id: String,
     pub text: String,
@@ -162,4 +162,34 @@ pub struct SavedList {
     pub name: String,
     pub items: Vec<String>,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PersistedHostSession {
+    pub room_id: String,
+    pub room_name: String,
+    pub host_user_id: String,
+    pub port: u16,
+    pub elimination_mode: bool,
+    #[serde(default)]
+    pub ready_mode: bool,
+    #[serde(default)]
+    pub options: Vec<WheelOption>,
+    #[serde(default)]
+    pub history: Vec<HistoryEntry>,
+    pub host_user: UserInfo,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PersistedClientSession {
+    pub host_ip: String,
+    pub port: u16,
+    pub user_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "role", rename_all = "snake_case")]
+pub enum PersistedSession {
+    Host(PersistedHostSession),
+    Client(PersistedClientSession),
 }

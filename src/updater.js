@@ -44,3 +44,165 @@ export function formatProgressLabel(progress) {
   }
   return `İndiriliyor... ${done}`;
 }
+
+export const DEFAULT_RELEASE_NOTES = 'Bu sürüm için sürüm notu eklenmemiş.';
+
+function escapeHtml(text) {
+  return String(text)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function sanitizeUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (/^(https?:\/\/|mailto:)/i.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+function formatInlineMarkdown(rawText) {
+  const codeTokens = [];
+  let text = escapeHtml(rawText);
+
+  // Protect inline code spans before applying emphasis/link rules.
+  text = text.replace(/`([^`\n]+)`/g, (_match, code) => {
+    const token = `\u0000CODE${codeTokens.length}\u0000`;
+    codeTokens.push(`<code>${code}</code>`);
+    return token;
+  });
+
+  // Links: [label](url)
+  text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label, url) => {
+    const safeUrl = sanitizeUrl(url.replaceAll('&amp;', '&'));
+    if (!safeUrl) return label;
+    return `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  });
+
+  // Bold + italic, bold, italic, strikethrough.
+  text = text.replace(/\*\*\*([^*\n]+)\*\*\*/g, '<strong><em>$1</em></strong>');
+  text = text.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  text = text.replace(/(^|[^\w])__([^_\n]+)__(?=[^\w]|$)/g, '$1<strong>$2</strong>');
+  text = text.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+  text = text.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '<em>$1</em>');
+  text = text.replace(/(^|[^\w])_([^_\n]+)_(?=[^\w]|$)/g, '$1<em>$2</em>');
+
+  // Restore inline code tokens.
+  text = text.replace(/\u0000CODE(\d+)\u0000/g, (_match, idx) => codeTokens[Number(idx)] ?? '');
+
+  return text;
+}
+
+export function renderReleaseNotesHtml(markdown, fallback = DEFAULT_RELEASE_NOTES) {
+  const normalized = String(markdown ?? '').replace(/\r\n?/g, '\n').trim();
+  const source = normalized || fallback;
+  if (!source) return '';
+
+  const lines = source.split('\n');
+  const blocks = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Skip blank lines between blocks.
+    if (!line.trim()) {
+      i++;
+      continue;
+    }
+
+    // Fenced code block.
+    if (/^```/.test(line.trim())) {
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !/^```/.test(lines[i].trim())) {
+        codeLines.push(escapeHtml(lines[i]));
+        i++;
+      }
+      if (i < lines.length) i++;
+      blocks.push(`<pre><code>${codeLines.join('\n')}</code></pre>`);
+      continue;
+    }
+
+    // Heading (# .. ######).
+    const headingMatch = line.match(/^\s{0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      blocks.push(`<h${level}>${formatInlineMarkdown(headingMatch[2])}</h${level}>`);
+      i++;
+      continue;
+    }
+
+    // Horizontal rule.
+    if (/^\s{0,3}(?:-\s*){3,}$|^\s{0,3}(?:\*\s*){3,}$|^\s{0,3}(?:_\s*){3,}$/.test(line)) {
+      blocks.push('<hr>');
+      i++;
+      continue;
+    }
+
+    // Blockquote.
+    if (/^\s{0,3}>\s?/.test(line)) {
+      const quoteLines = [];
+      while (i < lines.length && /^\s{0,3}>\s?/.test(lines[i])) {
+        quoteLines.push(formatInlineMarkdown(lines[i].replace(/^\s{0,3}>\s?/, '')));
+        i++;
+      }
+      blocks.push(`<blockquote>${quoteLines.join('<br>')}</blockquote>`);
+      continue;
+    }
+
+    // Unordered list (-, *, +).
+    if (/^\s{0,3}[-*+]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s{0,3}[-*+]\s+/.test(lines[i])) {
+        const content = lines[i].replace(/^\s{0,3}[-*+]\s+/, '');
+        const taskMatch = content.match(/^\[([ xX])\]\s+(.*)$/);
+        if (taskMatch) {
+          const checked = taskMatch[1].toLowerCase() === 'x';
+          items.push(
+            `<li class="md-task"><span class="md-check${checked ? ' checked' : ''}" aria-hidden="true">${checked ? '✓' : ''}</span><span>${formatInlineMarkdown(taskMatch[2])}</span></li>`
+          );
+        } else {
+          items.push(`<li>${formatInlineMarkdown(content)}</li>`);
+        }
+        i++;
+      }
+      blocks.push(`<ul>${items.join('')}</ul>`);
+      continue;
+    }
+
+    // Ordered list (1. ...).
+    if (/^\s{0,3}\d+[.)]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s{0,3}\d+[.)]\s+/.test(lines[i])) {
+        const content = lines[i].replace(/^\s{0,3}\d+[.)]\s+/, '');
+        items.push(`<li>${formatInlineMarkdown(content)}</li>`);
+        i++;
+      }
+      blocks.push(`<ol>${items.join('')}</ol>`);
+      continue;
+    }
+
+    // Paragraph (stop when the next line starts another block element).
+    const paraLines = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^```/.test(lines[i].trim()) &&
+      !/^\s{0,3}#{1,6}\s+/.test(lines[i]) &&
+      !/^\s{0,3}>\s?/.test(lines[i]) &&
+      !/^\s{0,3}[-*+]\s+/.test(lines[i]) &&
+      !/^\s{0,3}\d+[.)]\s+/.test(lines[i]) &&
+      !/^\s{0,3}(?:-\s*){3,}$|^\s{0,3}(?:\*\s*){3,}$|^\s{0,3}(?:_\s*){3,}$/.test(lines[i])
+    ) {
+      paraLines.push(formatInlineMarkdown(lines[i].trim()));
+      i++;
+    }
+    blocks.push(`<p>${paraLines.join('<br>')}</p>`);
+  }
+
+  return blocks.join('\n');
+}

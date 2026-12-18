@@ -1,17 +1,107 @@
-use crate::models::SavedList;
+use crate::models::{PersistedHostSession, PersistedSession, RoomState, SavedList};
 use chrono::Local;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-fn storage_path() -> PathBuf {
+fn ennroll_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_else(|| PathBuf::from("."));
     let dir = base.join("Ennroll");
     let _ = fs::create_dir_all(&dir);
-    dir.join("lists.json")
+    dir
+}
+
+fn storage_path() -> PathBuf {
+    ennroll_dir().join("lists.json")
+}
+
+pub fn session_storage_path() -> PathBuf {
+    ennroll_dir().join("active_room.json")
+}
+
+pub fn load_session_from(path: &Path) -> Option<PersistedSession> {
+    let content = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<PersistedSession>(&content).ok()
+}
+
+pub fn save_session_to(path: &Path, session: &PersistedSession) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(session).map_err(|e| e.to_string())?;
+    let tmp_path = path.with_extension("json.tmp");
+    fs::write(&tmp_path, json).map_err(|e| e.to_string())?;
+    fs::rename(&tmp_path, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        e.to_string()
+    })
+}
+
+pub fn clear_session_at(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub fn load_session() -> Option<PersistedSession> {
+    load_session_from(&session_storage_path())
+}
+
+pub fn save_session(session: &PersistedSession) -> Result<(), String> {
+    save_session_to(&session_storage_path(), session)
+}
+
+pub fn clear_session() -> Result<(), String> {
+    clear_session_at(&session_storage_path())
+}
+
+pub fn room_state_from_host_session(host: &PersistedHostSession) -> RoomState {
+    let mut host_user = host.host_user.clone();
+    host_user.id = host.host_user_id.clone();
+    host_user.is_host = true;
+    RoomState {
+        room_name: host.room_name.clone(),
+        host_id: host.host_user_id.clone(),
+        port: host.port,
+        elimination_mode: host.elimination_mode,
+        ready_mode: if host.options.len() >= 2 {
+            host.ready_mode
+        } else {
+            false
+        },
+        is_spinning: false,
+        users: vec![host_user],
+        options: host.options.clone(),
+        history: host.history.clone(),
+    }
+}
+
+pub fn host_session_from_room_state(
+    room_id: &str,
+    host_user_id: &str,
+    state: &RoomState,
+) -> Option<PersistedHostSession> {
+    let host_user = state
+        .users
+        .iter()
+        .find(|u| u.id == host_user_id || u.is_host)?
+        .clone();
+    Some(PersistedHostSession {
+        room_id: room_id.to_string(),
+        room_name: state.room_name.clone(),
+        host_user_id: host_user_id.to_string(),
+        port: state.port,
+        elimination_mode: state.elimination_mode,
+        ready_mode: state.ready_mode,
+        options: state.options.clone(),
+        history: state.history.clone(),
+        host_user,
+    })
 }
 
 pub fn load_lists() -> Vec<SavedList> {
@@ -98,4 +188,148 @@ pub fn delete_list(id: &str) -> Result<Vec<SavedList>, String> {
     lists.retain(|l| l.id != id);
     save_all(&lists)?;
     Ok(lists)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{HistoryEntry, PersistedClientSession, UserInfo, WheelOption};
+
+    fn temp_session_path(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir()
+            .join("ennroll-tests")
+            .join(format!("{}-{}", label, Uuid::new_v4()));
+        dir.join("active_room.json")
+    }
+
+    fn sample_host_session() -> PersistedHostSession {
+        PersistedHostSession {
+            room_id: "room-abc".to_string(),
+            room_name: "Gece Çarkı".to_string(),
+            host_user_id: "host-123".to_string(),
+            port: 45454,
+            elimination_mode: true,
+            ready_mode: true,
+            options: vec![
+                WheelOption {
+                    id: "opt-1".to_string(),
+                    text: "Valorant".to_string(),
+                    author_id: "host-123".to_string(),
+                    author_name: "Deniz".to_string(),
+                    author_color: "#d96b27".to_string(),
+                    color_index: 0,
+                },
+                WheelOption {
+                    id: "opt-2".to_string(),
+                    text: "Minecraft".to_string(),
+                    author_id: "host-123".to_string(),
+                    author_name: "Deniz".to_string(),
+                    author_color: "#d96b27".to_string(),
+                    color_index: 1,
+                },
+            ],
+            history: vec![HistoryEntry {
+                id: "hist-1".to_string(),
+                text: "CS2".to_string(),
+                author_name: "Deniz".to_string(),
+                author_color: "#d96b27".to_string(),
+                spinner_name: "Deniz".to_string(),
+                timestamp: "23:10".to_string(),
+            }],
+            host_user: UserInfo {
+                id: "host-123".to_string(),
+                name: "Deniz".to_string(),
+                color: "#d96b27".to_string(),
+                is_host: true,
+                bio: "Oda kurucu".to_string(),
+                avatar: String::new(),
+                banner: String::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn host_session_round_trips_and_clears_cleanly() {
+        let path = temp_session_path("host-roundtrip");
+        let saved = PersistedSession::Host(sample_host_session());
+
+        save_session_to(&path, &saved).expect("save host session");
+        assert_eq!(load_session_from(&path), Some(saved));
+        assert!(!path.with_extension("json.tmp").exists());
+
+        clear_session_at(&path).expect("clear host session");
+        assert_eq!(load_session_from(&path), None);
+        // Clearing again when already absent should succeed cleanly.
+        clear_session_at(&path).expect("clear missing session");
+
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn client_session_round_trips_with_same_user_id() {
+        let path = temp_session_path("client-roundtrip");
+        let saved = PersistedSession::Client(PersistedClientSession {
+            host_ip: "26.10.20.30".to_string(),
+            port: 45454,
+            user_id: "friend-uuid".to_string(),
+        });
+
+        save_session_to(&path, &saved).expect("save client session");
+        assert_eq!(load_session_from(&path), Some(saved));
+
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn corrupted_session_file_returns_none() {
+        let path = temp_session_path("corrupt");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "{not-valid-json").unwrap();
+
+        assert_eq!(load_session_from(&path), None);
+
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn room_state_from_host_session_resets_spinning_and_guards_ready_mode() {
+        let host = sample_host_session();
+        let restored = room_state_from_host_session(&host);
+        assert_eq!(restored.room_name, "Gece Çarkı");
+        assert_eq!(restored.host_id, "host-123");
+        assert_eq!(restored.port, 45454);
+        assert!(restored.elimination_mode);
+        assert!(restored.ready_mode);
+        assert!(!restored.is_spinning);
+        assert_eq!(restored.users.len(), 1);
+        assert!(restored.users[0].is_host);
+        assert_eq!(restored.options.len(), 2);
+        assert_eq!(restored.history.len(), 1);
+
+        let mut fewer_options = host;
+        fewer_options.options.truncate(1);
+        let guarded = room_state_from_host_session(&fewer_options);
+        assert!(!guarded.ready_mode);
+    }
+
+    #[test]
+    fn host_session_from_room_state_captures_host_and_state() {
+        let original = sample_host_session();
+        let mut state = room_state_from_host_session(&original);
+        // Simulate a guest currently connected — only host should be stored.
+        state.users.push(UserInfo {
+            id: "guest-1".to_string(),
+            name: "Arkadaş".to_string(),
+            color: "#3f7d58".to_string(),
+            is_host: false,
+            bio: String::new(),
+            avatar: String::new(),
+            banner: String::new(),
+        });
+        state.is_spinning = true;
+
+        let snapshot = host_session_from_room_state("room-abc", "host-123", &state)
+            .expect("snapshot host session");
+        assert_eq!(snapshot, original);
+    }
 }

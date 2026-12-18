@@ -5,7 +5,7 @@ mod net;
 mod storage;
 mod updater;
 
-use models::{ClientMsg, DiscoveredRoom, NetworkInfo, RoomState, SavedList};
+use models::{ClientMsg, DiscoveredRoom, NetworkInfo, PersistedSession, RoomState, SavedList};
 use net::{AppNetState, DEFAULT_WS_PORT};
 use serde::Serialize;
 use std::path::Path;
@@ -75,6 +75,7 @@ async fn join_room(
     user_bio: Option<String>,
     user_avatar: Option<String>,
     user_banner: Option<String>,
+    user_id: Option<String>,
 ) -> Result<JoinPayload, String> {
     let p = port.unwrap_or(DEFAULT_WS_PORT);
     let user_id = net_state
@@ -87,9 +88,32 @@ async fn join_room(
             user_bio.unwrap_or_default(),
             user_avatar.unwrap_or_default(),
             user_banner.unwrap_or_default(),
+            user_id,
         )
         .await?;
     Ok(JoinPayload { user_id })
+}
+
+#[tauri::command]
+fn get_persisted_session() -> Option<PersistedSession> {
+    storage::load_session()
+}
+
+#[tauri::command]
+async fn restore_host_session(
+    app: AppHandle,
+    net_state: State<'_, AppNetState>,
+) -> Result<Option<HostStartedPayload>, String> {
+    let Some(PersistedSession::Host(saved)) = storage::load_session() else {
+        return Ok(None);
+    };
+    let (state, user_id) = net_state.restore_host_session(app, saved).await?;
+    Ok(Some(HostStartedPayload { state, user_id }))
+}
+
+#[tauri::command]
+fn clear_persisted_session() -> Result<(), String> {
+    storage::clear_session()
 }
 
 #[tauri::command]
@@ -170,6 +194,9 @@ fn main() {
             start_host,
             join_room,
             leave_room,
+            get_persisted_session,
+            restore_host_session,
+            clear_persisted_session,
             send_action,
             load_saved_lists,
             save_list,

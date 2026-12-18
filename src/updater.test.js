@@ -3,9 +3,11 @@ import test from 'node:test';
 import {
   AUTO_CHECK_INTERVAL_MS,
   clampProgressPercent,
+  DEFAULT_RELEASE_NOTES,
   formatBytes,
   formatProgressLabel,
   formatUpdateSummary,
+  renderReleaseNotesHtml,
   shouldAutoCheck,
 } from './updater.js';
 
@@ -55,4 +57,76 @@ test('formatProgressLabel formats progress with and without total size', () => {
     formatProgressLabel({ downloaded: 2048, total: null, percent: 0 }),
     'İndiriliyor... 2.00 KB'
   );
+});
+
+test('renderReleaseNotesHtml uses fallback for empty notes', () => {
+  assert.equal(renderReleaseNotesHtml(''), `<p>${DEFAULT_RELEASE_NOTES}</p>`);
+  assert.equal(renderReleaseNotesHtml('   \r\n  '), `<p>${DEFAULT_RELEASE_NOTES}</p>`);
+  assert.equal(renderReleaseNotesHtml(null), `<p>${DEFAULT_RELEASE_NOTES}</p>`);
+});
+
+test('renderReleaseNotesHtml renders headings, lists, blockquotes, and rules', () => {
+  const md = [
+    '## Yenilikler',
+    '- **Hızlı** başlatma',
+    '* *Hafif* tema desteği',
+    '1. İlk adım',
+    '2. İkinci adım',
+    '> Önemli not',
+    '---',
+    '### C# uyumu',
+  ].join('\r\n');
+
+  const html = renderReleaseNotesHtml(md);
+  assert.match(html, /<h2>Yenilikler<\/h2>/);
+  assert.match(html, /<ul><li><strong>Hızlı<\/strong> başlatma<\/li><li><em>Hafif<\/em> tema desteği<\/li><\/ul>/);
+  assert.match(html, /<ol><li>İlk adım<\/li><li>İkinci adım<\/li><\/ol>/);
+  assert.match(html, /<blockquote>Önemli not<\/blockquote>/);
+  assert.match(html, /<hr>/);
+  assert.match(html, /<h3>C# uyumu<\/h3>/);
+});
+
+test('renderReleaseNotesHtml renders task lists and inline formatting accurately', () => {
+  const md = [
+    '- [x] Tamamlandı',
+    '- [ ] Bekliyor',
+    'Metin `**kod**` ve ***vurgulu*** ve ~~eski~~ ve foo_bar_baz.',
+  ].join('\n');
+
+  const html = renderReleaseNotesHtml(md);
+  assert.match(html, /class="md-check checked"[^>]*>✓<\/span><span>Tamamlandı<\/span>/);
+  assert.match(html, /class="md-check"[^>]*><\/span><span>Bekliyor<\/span>/);
+  assert.match(html, /<code>\*\*kod\*\*<\/code>/);
+  assert.match(html, /<strong><em>vurgulu<\/em><\/strong>/);
+  assert.match(html, /<del>eski<\/del>/);
+  assert.match(html, /foo_bar_baz/);
+});
+
+test('renderReleaseNotesHtml renders fenced code blocks without parsing inner markdown', () => {
+  const md = ['```', '## not a heading', '- not a list', '<script>alert(1)</script>', '```'].join('\n');
+  const html = renderReleaseNotesHtml(md);
+  assert.equal(
+    html,
+    '<pre><code>## not a heading\n- not a list\n&lt;script&gt;alert(1)&lt;/script&gt;</code></pre>'
+  );
+});
+
+test('renderReleaseNotesHtml escapes raw HTML and blocks unsafe links', () => {
+  const md = [
+    '<script>alert("xss")</script>',
+    '[Güvenli](https://example.com/a?x=1&y=2)',
+    '[Zararlı](javascript:alert(1))',
+    '[Mail](mailto:test@example.com)',
+  ].join('\n');
+
+  const html = renderReleaseNotesHtml(md);
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /&lt;script&gt;alert\(&quot;xss&quot;\)&lt;\/script&gt;/);
+  assert.match(
+    html,
+    /<a href="https:\/\/example\.com\/a\?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">Güvenli<\/a>/
+  );
+  assert.doesNotMatch(html, /javascript:/);
+  assert.match(html, /Zararlı/);
+  assert.match(html, /<a href="mailto:test@example\.com" target="_blank" rel="noopener noreferrer">Mail<\/a>/);
 });

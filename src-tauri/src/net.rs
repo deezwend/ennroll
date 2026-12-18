@@ -1,7 +1,8 @@
 use crate::models::{
-    ClientMsg, DiscoveredRoom, HistoryEntry, IpItem, NetworkInfo, RoomState, ServerMsg, SpinEvent,
-    UserInfo, WheelOption,
+    ClientMsg, DiscoveredRoom, HistoryEntry, IpItem, NetworkInfo, PersistedClientSession,
+    PersistedHostSession, PersistedSession, RoomState, ServerMsg, SpinEvent, UserInfo, WheelOption,
 };
+use crate::storage;
 use chrono::Local;
 use futures_util::{SinkExt, StreamExt};
 use rand::rngs::StdRng;
@@ -135,6 +136,7 @@ fn bind_reusable_udp(port: u16) -> Result<UdpSocket, std::io::Error> {
 }
 
 pub(crate) struct HostRuntime {
+    room_id: String,
     host_user_id: String,
     state: Arc<Mutex<RoomState>>,
     tx: broadcast::Sender<String>,
@@ -249,7 +251,7 @@ impl AppNetState {
         list
     }
 
-    pub async fn leave_room(&self) {
+    async fn stop_session(&self) {
         let mut session = self.session.lock().await;
         match std::mem::replace(&mut *session, ActiveSession::None) {
             ActiveSession::Host(host) => {
@@ -266,6 +268,11 @@ impl AppNetState {
         }
     }
 
+    pub async fn leave_room(&self) {
+        self.stop_session().await;
+        let _ = storage::clear_session();
+    }
+
     pub async fn start_host(
         &self,
         app: AppHandle,
@@ -277,14 +284,6 @@ impl AppNetState {
         user_avatar: String,
         user_banner: String,
     ) -> Result<(RoomState, String), String> {
-        self.leave_room().await;
-        self.ensure_discovery_listener(app.clone()).await;
-
-        let listen_addr = format!("0.0.0.0:{}", port);
-        let listener = TcpListener::bind(&listen_addr)
-            .await
-            .map_err(|e| format!("Port {} açılamadı: {}", port, e))?;
-
         let host_user_id = Uuid::new_v4().to_string();
         let room_id = Uuid::new_v4().to_string();
         let clean_room = {
@@ -316,6 +315,36 @@ impl AppNetState {
             history: Vec::new(),
         };
 
+        self.start_host_with_state(app, room_id, host_user_id, initial_state)
+            .await
+    }
+
+    pub async fn restore_host_session(
+        &self,
+        app: AppHandle,
+        saved: PersistedHostSession,
+    ) -> Result<(RoomState, String), String> {
+        let initial_state = storage::room_state_from_host_session(&saved);
+        self.start_host_with_state(app, saved.room_id, saved.host_user_id, initial_state)
+            .await
+    }
+
+    async fn start_host_with_state(
+        &self,
+        app: AppHandle,
+        room_id: String,
+        host_user_id: String,
+        initial_state: RoomState,
+    ) -> Result<(RoomState, String), String> {
+        self.stop_session().await;
+        self.ensure_discovery_listener(app.clone()).await;
+
+        let port = initial_state.port;
+        let listen_addr = format!("0.0.0.0:{}", port);
+        let listener = TcpListener::bind(&listen_addr)
+            .await
+            .map_err(|e| format!("Port {} açılamadı: {}", port, e))?;
+
         let state = Arc::new(Mutex::new(initial_state.clone()));
         let (tx, _rx) = broadcast::channel::<String>(128);
         let mut tasks = Vec::new();
@@ -324,6 +353,8 @@ impl AppNetState {
         let accept_state = state.clone();
         let accept_tx = tx.clone();
         let accept_app = app.clone();
+        let accept_room_id = room_id.clone();
+        let accept_host_id = host_user_id.clone();
         tasks.push(tokio::spawn(async move {
             while let Ok((stream, _peer)) = listener.accept().await {
                 let ws_stream = match tokio_tungstenite::accept_async(stream).await {
@@ -334,6 +365,8 @@ impl AppNetState {
                 let conn_tx = accept_tx.clone();
                 let mut conn_rx = accept_tx.subscribe();
                 let conn_app = accept_app.clone();
+                let conn_room_id = accept_room_id.clone();
+                let conn_host_id = accept_host_id.clone();
 
                 tokio::spawn(async move {
                     let (mut write, mut read) = ws_stream.split();
@@ -362,6 +395,7 @@ impl AppNetState {
                                                 &conn_state,
                                                 &conn_tx,
                                                 &actor,
+                                                Some((conn_room_id.as_str(), conn_host_id.as_str())),
                                                 client_msg,
                                             ).await;
                                         }
@@ -492,6 +526,12 @@ impl AppNetState {
             }
         }));
 
+        if let Some(persisted) =
+            storage::host_session_from_room_state(&room_id, &host_user_id, &initial_state)
+        {
+            let _ = storage::save_session(&PersistedSession::Host(persisted));
+        }
+
         let _ = app.emit(
             "net_event",
             ServerMsg::State {
@@ -501,6 +541,7 @@ impl AppNetState {
 
         let mut session = self.session.lock().await;
         *session = ActiveSession::Host(HostRuntime {
+            room_id,
             host_user_id: host_user_id.clone(),
             state,
             tx,
@@ -520,8 +561,9 @@ impl AppNetState {
         user_bio: String,
         user_avatar: String,
         user_banner: String,
+        existing_user_id: Option<String>,
     ) -> Result<String, String> {
-        self.leave_room().await;
+        self.stop_session().await;
 
         let clean_ip = host_ip.trim();
         if clean_ip.is_empty() {
@@ -539,7 +581,9 @@ impl AppNetState {
         let (ws_stream, _) = connect_res;
         let (mut write, mut read) = ws_stream.split();
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
-        let user_id = Uuid::new_v4().to_string();
+        let user_id = existing_user_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
 
         let join_msg = ClientMsg::Join {
             user_id: user_id.clone(),
@@ -593,6 +637,12 @@ impl AppNetState {
             }
         }));
 
+        let _ = storage::save_session(&PersistedSession::Client(PersistedClientSession {
+            host_ip: clean_ip.to_string(),
+            port,
+            user_id: user_id.clone(),
+        }));
+
         let mut session = self.session.lock().await;
         *session = ActiveSession::Client(ClientRuntime {
             tx: out_tx,
@@ -607,10 +657,19 @@ impl AppNetState {
         match &*session {
             ActiveSession::Host(host) => {
                 let actor = host.host_user_id.clone();
+                let room_id = host.room_id.clone();
                 let state = host.state.clone();
                 let tx = host.tx.clone();
                 drop(session);
-                apply_action(&app, &state, &tx, &actor, msg).await;
+                apply_action(
+                    &app,
+                    &state,
+                    &tx,
+                    &actor,
+                    Some((room_id.as_str(), actor.as_str())),
+                    msg,
+                )
+                .await;
                 Ok(())
             }
             ActiveSession::Client(client) => {
@@ -649,14 +708,22 @@ fn next_color_index(options: &[WheelOption]) -> usize {
     idx
 }
 
+fn persist_host_state(room_id: &str, host_user_id: &str, state: &RoomState) {
+    if let Some(persisted) = storage::host_session_from_room_state(room_id, host_user_id, state) {
+        let _ = storage::save_session(&PersistedSession::Host(persisted));
+    }
+}
+
 async fn apply_action(
     app: &AppHandle,
     state: &Arc<Mutex<RoomState>>,
     tx: &broadcast::Sender<String>,
     actor_id: &str,
+    persist_meta: Option<(&str, &str)>,
     msg: ClientMsg,
 ) {
     let mut spin_to_spawn: Option<(SpinEvent, bool)> = None;
+    let should_persist = !matches!(&msg, ClientMsg::Join { .. } | ClientMsg::Spin);
 
     {
         let mut st = state.lock().await;
@@ -868,6 +935,11 @@ async fn apply_action(
 
         let snapshot = st.clone();
         drop(st);
+        if should_persist {
+            if let Some((room_id, host_user_id)) = persist_meta {
+                persist_host_state(room_id, host_user_id, &snapshot);
+            }
+        }
         emit_state(app, tx, snapshot);
     }
 
@@ -877,6 +949,7 @@ async fn apply_action(
         let done_app = app.clone();
         let done_state = state.clone();
         let done_tx = tx.clone();
+        let done_persist = persist_meta.map(|(r, h)| (r.to_string(), h.to_string()));
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(spin.duration_ms + 80)).await;
             let entry = HistoryEntry {
@@ -909,6 +982,10 @@ async fn apply_action(
             };
             let snapshot = st.clone();
             drop(st);
+
+            if let Some((room_id, host_user_id)) = done_persist {
+                persist_host_state(&room_id, &host_user_id, &snapshot);
+            }
 
             emit_server_msg(
                 &done_app,
