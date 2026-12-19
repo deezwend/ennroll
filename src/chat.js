@@ -1,6 +1,6 @@
 import { statusOf, statusLabel } from './presence.js';
 
-export function createChat({ state, avatar, profile, refresh, send, error }) {
+export function createChat({ state, avatar, profile, refresh, send, error, playMessage }) {
   const panel = document.querySelector('#chat');
   const input = panel.querySelector('input');
   const form = panel.querySelector('form');
@@ -81,6 +81,8 @@ export function createChat({ state, avatar, profile, refresh, send, error }) {
       current.unread++;
       refresh();
     }
+    // The server echoes our message only after routing it to the recipient.
+    playMessage(msg.from === me ? 'sent' : 'received');
   }
 
   function decorate(pill, user) {

@@ -6,7 +6,7 @@ import { initControls, setChoices, colorButton, textField } from './controls.js'
 import { invoke } from '@tauri-apps/api/core';
 import { createChat } from './chat.js';
 import { listen } from '@tauri-apps/api/event';
-import { isMuted, playWin, toggleMute } from './audio.js';
+import { isMuted, playMessage, playWin, toggleMute } from './audio.js';
 import {
   clampProgressPercent,
   formatBytes,
@@ -1116,6 +1116,7 @@ const decision = createDecision({
 
 const chat = createChat({
   state: appState,
+  playMessage,
   avatar: applyAvatarElement,
   profile: openProfileViewModal,
   refresh: renderUsers,
