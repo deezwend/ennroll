@@ -67,6 +67,16 @@ pub fn current_app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+// Keep the SemVer tag for comparison, but show numeric Windows revisions as a fourth part.
+pub fn display_version(version: &str) -> String {
+    if let Some((base, revision)) = version.split_once('+') {
+        if !revision.is_empty() && revision.bytes().all(|b| b.is_ascii_digit()) {
+            return format!("{base}.{revision}");
+        }
+    }
+    version.to_string()
+}
+
 pub fn parse_version(raw: &str) -> Option<Version> {
     let trimmed = raw.trim();
     let stripped = trimmed
@@ -170,8 +180,8 @@ pub async fn check_for_updates_from(
 
     if release.draft || release.prerelease {
         return Ok(UpdateCheckResult {
-            current_version: current_version.to_string(),
-            latest_version: current_version.to_string(),
+            current_version: display_version(current_version),
+            latest_version: display_version(current_version),
             has_update: false,
             release_name: None,
             release_notes: String::new(),
@@ -195,8 +205,8 @@ pub async fn check_for_updates_from(
         .and_then(normalize_sha256_digest);
 
     Ok(UpdateCheckResult {
-        current_version: current_version.to_string(),
-        latest_version: latest_clean,
+        current_version: display_version(current_version),
+        latest_version: display_version(&latest_clean),
         has_update,
         release_name: release.name,
         release_notes: release.body.unwrap_or_default().trim().to_string(),
@@ -395,6 +405,12 @@ mod tests {
 
     #[test]
     fn test_version_parsing_and_comparison() {
+        assert_eq!(display_version("1.7.1+1"), "1.7.1.1");
+        assert_eq!(display_version("1.7.2"), "1.7.2");
+        assert!(!is_newer_version("1.7.1", "v1.7.1.1"));
+        assert!(is_newer_version("1.7.1", "v1.7.1+1"));
+        assert!(!is_newer_version("1.7.1+1", "v1.7.1+1"));
+        assert!(is_newer_version("1.7.1+1", "v1.7.2"));
         assert!(is_newer_version("1.0.0", "1.0.1"));
         assert!(is_newer_version("1.0.0", "v1.2.0"));
         assert!(is_newer_version("1.0.0", "V2.0.0"));

@@ -169,7 +169,7 @@ fn delete_saved_list(id: String) -> Result<Vec<SavedList>, String> {
 
 #[tauri::command]
 fn get_app_version() -> String {
-    updater::current_app_version().to_string()
+    updater::display_version(updater::current_app_version())
 }
 
 #[tauri::command]
