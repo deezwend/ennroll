@@ -55,14 +55,12 @@ body {
 }
 
 input,
-select,
 button {
   font-family: var(--font);
   font-size: var(--font-size);
 }
 
-input,
-select {
+input {
   background: var(--elevated);
   color: var(--text);
   border: var(--border-w) solid var(--border);
@@ -93,8 +91,7 @@ textarea::placeholder {
   color: var(--placeholder);
 }
 
-input:focus,
-select:focus {
+input:focus {
   border-color: var(--accent);
 }
 
@@ -620,7 +617,6 @@ input::placeholder {
 
 .members-collapsed #room-users {
   padding-inline: 2px;
-  scrollbar-width: thin;
 }
 
 #room-users {
@@ -885,7 +881,6 @@ input::placeholder {
 .toggle-chip input {
   width: 18px;
   height: 18px;
-  accent-color: var(--accent);
   cursor: pointer;
 }
 
@@ -2177,7 +2172,6 @@ input::placeholder {
   padding: 0;
   border: none;
   background: transparent;
-  accent-color: var(--accent);
   cursor: pointer;
 }
 

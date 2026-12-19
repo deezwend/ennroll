@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"const fs=require('fs'),p=require('path'),s=fs.readFileSync(0,'utf8'),e=JSON.parse(s);let d=p.resolve(e.cwd||process.cwd());while(!fs.existsSync(p.join(d,'scripts/ui-guard.mjs'))&&p.dirname(d)!==d)d=p.dirname(d);require(p.join(d,'scripts/ui-guard.mjs')).respond(s,false)\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

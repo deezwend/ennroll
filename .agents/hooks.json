@@ -1,0 +1,16 @@
+{
+  "ennroll-ui": {
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"const fs=require('fs'),p=require('path'),s=fs.readFileSync(0,'utf8'),e=JSON.parse(s);let d=p.resolve(e.workspacePaths?.[0]||e.cwd||process.cwd());while(!fs.existsSync(p.join(d,'scripts/ui-guard.mjs'))&&p.dirname(d)!==d)d=p.dirname(d);require(p.join(d,'scripts/ui-guard.mjs')).respond(s,true)\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

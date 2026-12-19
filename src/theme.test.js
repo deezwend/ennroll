@@ -146,9 +146,9 @@ test('loadThemePrefs and saveThemePrefs round-trip with storage', () => {
   assert.deepEqual(loadThemePrefs(storage), getDefaultThemePrefs());
 });
 
-test('styles.css contains no gradients, glow, or box-shadow/text-shadow effects', () => {
-  const cssPath = path.resolve(process.cwd(), 'src', 'styles.css');
-  const css = fs.readFileSync(cssPath, 'utf8');
+test('Theme CSS contains no gradients, glow, or box-shadow/text-shadow effects', () => {
+  const css = ['styles.css', 'controls.css']
+    .map(file => fs.readFileSync(path.resolve(process.cwd(), 'src', file), 'utf8')).join('\n');
   assert.ok(!/linear-gradient|radial-gradient|conic-gradient/i.test(css), 'No CSS gradients allowed');
   assert.ok(!/\bbox-shadow\s*:/i.test(css), 'No box-shadow allowed');
   assert.ok(!/\btext-shadow\s*:/i.test(css), 'No text-shadow allowed');

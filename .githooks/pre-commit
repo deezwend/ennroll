@@ -1,0 +1,2 @@
+#!/bin/sh
+exec node scripts/ui-guard.mjs --check --staged

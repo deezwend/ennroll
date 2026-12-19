@@ -91,7 +91,7 @@ export function createChat({ state, avatar, profile, refresh, send, error }) {
     badge.className = 'chat-badge';
     badge.textContent = count > 99 ? '99+' : count;
     pill.append(badge);
-    pill.setAttribute('aria-label', `${pill.title}, ${count} okunmamış mesaj`);
+    pill.setAttribute('aria-label', `${pill.dataset.tip}, ${count} okunmamış mesaj`);
   }
 
   panel.querySelector('#chat-profile').onclick = () => profile(peer);

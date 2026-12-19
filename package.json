@@ -1,13 +1,14 @@
 {
   "name": "ennroll",
   "private": true,
-  "version": "1.6.0",
+  "version": "1.7.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "test": "node --test src/*.test.js",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "check:ui": "node scripts/ui-guard.mjs --check"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.5.0"

@@ -23,17 +23,17 @@
             <span class="bm-pin"></span>
           </div>
           <h1>Ennroll</h1>
-          <span id="app-version" class="version-chip">v1.3.1</span>
+          <span id="app-version" class="version-chip"></span>
         </div>
         <div class="header-actions">
           <button id="lobby-settings-btn" class="btn btn-outline btn-icon" type="button" aria-haspopup="dialog" aria-controls="settings-modal">Ayarlar</button>
-          <button id="lobby-mute-btn" class="btn btn-outline btn-icon" type="button" title="Ses">
+          <button id="lobby-mute-btn" class="btn btn-outline btn-icon" type="button" data-tip="Ses">
             Ses Açık
           </button>
         </div>
       </header>
 
-      <section id="lobby-profile-card" class="profile-banner-card card" role="button" tabindex="0" title="Profili Düzenle">
+      <section id="lobby-profile-card" class="profile-banner-card card" role="button" tabindex="0" data-tip="Profili Düzenle">
         <div id="lobby-profile-banner" class="profile-card-banner">
           <div class="profile-banner-scrim"></div>
         </div>
@@ -58,11 +58,11 @@
           <h2>Oda Kur</h2>
           <div class="form-group">
             <label for="host-room-name">Oda Adı</label>
-            <input id="host-room-name" type="text" maxlength="32" placeholder="Akşam Ekibi" />
+            <input autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" id="host-room-name" type="text" maxlength="32" placeholder="Akşam Ekibi" />
           </div>
           <div class="form-group">
             <label for="host-port">Port</label>
-            <input id="host-port" type="number" min="1024" max="65535" value="45454" />
+            <input autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" id="host-port" type="text" inputmode="numeric" value="45454" />
           </div>
           <div class="ip-box">
             <div class="ip-box-top">
@@ -74,7 +74,7 @@
               <button id="copy-host-ip-btn" class="btn btn-outline btn-sm" type="button">Kopyala</button>
               <button id="refresh-ip-btn" class="btn btn-outline btn-sm" type="button">Yenile</button>
             </div>
-            <select id="ip-select" class="hidden"></select>
+            <button type="button" aria-label="IP adresi" id="ip-select" class="choice hidden"></button>
           </div>
           <button id="create-room-btn" class="btn btn-primary btn-lg" type="button">Odayı Başlat</button>
         </section>
@@ -84,11 +84,11 @@
           <div class="join-row">
             <div class="form-group grow">
               <label for="join-ip">Oda Sahibinin IP Adresi</label>
-              <input id="join-ip" type="text" placeholder="26.x.x.x" />
+              <input autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" id="join-ip" type="text" placeholder="26.x.x.x" />
             </div>
             <div class="form-group port-field">
               <label for="join-port">Port</label>
-              <input id="join-port" type="number" min="1024" max="65535" value="45454" />
+              <input autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" id="join-port" type="text" inputmode="numeric" value="45454" />
             </div>
           </div>
           <button id="join-room-btn" class="btn btn-green btn-lg" type="button">Bağlan</button>
@@ -118,7 +118,7 @@
             <span class="bm-pin"></span>
           </div>
           <h2 id="room-title">Oda</h2>
-          <button id="room-copy-ip-btn" class="ip-chip" type="button" title="IP Kopyala">
+          <button id="room-copy-ip-btn" class="ip-chip" type="button" data-tip="IP Kopyala">
             <span id="room-ip-text">26.x.x.x:45454</span>
             <span class="ip-chip-action">Kopyala</span>
           </button>
@@ -126,7 +126,7 @@
 
         <div class="topbar-actions">
           <button type="button" class="btn btn-outline btn-sm status-trigger" popovertarget="status-menu"></button>
-          <button id="room-profile-btn" class="btn btn-outline btn-sm" type="button" title="Profili Düzenle">Profil</button>
+          <button id="room-profile-btn" class="btn btn-outline btn-sm" type="button" data-tip="Profili Düzenle">Profil</button>
           <button id="room-settings-btn" class="btn btn-outline btn-sm" type="button" aria-haspopup="dialog" aria-controls="settings-modal">Ayarlar</button>
           <button id="room-mute-btn" class="btn btn-outline btn-sm" type="button">Ses Açık</button>
           <button id="leave-room-btn" class="btn btn-danger btn-sm" type="button">Ayrıl</button>
@@ -147,16 +147,16 @@
         </aside>
         <section id="chat" class="hidden" aria-label="Özel sohbet">
           <header>
-            <button id="chat-profile" type="button" title="Profili görüntüle">
+            <button id="chat-profile" type="button" data-tip="Profili görüntüle">
               <span class="user-pill-avatar"></span>
               <span><strong id="chat-name"></strong><small id="chat-status"></small></span>
             </button>
             <button id="chat-close" type="button" aria-label="Sohbeti kapat">×</button>
           </header>
           <div id="chat-log" role="log" aria-label="Mesajlar"></div>
-          <form id="chat-form">
-            <input id="chat-input" placeholder="Mesaj yaz…" aria-label="Mesaj" maxlength="1000" autocomplete="off">
-            <button type="submit" class="btn btn-primary" aria-label="Gönder" title="Gönder (Enter)">
+          <form autocomplete="off" novalidate id="chat-form">
+            <input autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" id="chat-input" placeholder="Mesaj yaz…" aria-label="Mesaj" maxlength="1000">
+            <button type="submit" class="btn btn-primary" aria-label="Gönder" data-tip="Gönder (Enter)">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l19 9-19 9 3-9zM6 12h16"/></svg>
             </button>
           </form>
@@ -188,15 +188,15 @@
               </svg>
             </button>
             <nav class="tabs" role="tablist">
-              <button class="tab-btn active" data-tab="options" type="button" title="Seçenekler" aria-label="Seçenekler">
+              <button class="tab-btn active" data-tab="options" type="button" data-tip="Seçenekler" aria-label="Seçenekler">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1"/></svg>
                 <span class="tab-label">Seçenekler</span> <span id="options-count" class="tab-count">0</span>
               </button>
-              <button class="tab-btn" data-tab="lists" type="button" title="Listeler" aria-label="Listeler">
+              <button class="tab-btn" data-tab="lists" type="button" data-tip="Listeler" aria-label="Listeler">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6a2 2 0 0 1 2-2h6l3 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM2 10h20"/></svg>
                 <span class="tab-label">Listeler</span>
               </button>
-              <button class="tab-btn" data-tab="history" type="button" title="Geçmiş" aria-label="Geçmiş">
+              <button class="tab-btn" data-tab="history" type="button" data-tip="Geçmiş" aria-label="Geçmiş">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v6l3 2"/></svg>
                 <span class="tab-label">Geçmiş</span> <span id="history-count" class="tab-count">0</span>
               </button>
@@ -205,8 +205,8 @@
 
           <!-- OPTIONS TAB -->
           <div id="tab-options" class="tab-pane active">
-            <form id="add-option-form" class="add-form">
-              <input id="option-input" type="text" maxlength="48" placeholder="Seçenek yaz..." />
+            <form autocomplete="off" novalidate id="add-option-form" class="add-form">
+              <input autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" id="option-input" type="text" maxlength="48" placeholder="Seçenek yaz..." />
               <button id="add-option-btn" class="btn btn-primary" type="submit">Ekle</button>
             </form>
 
@@ -224,8 +224,8 @@
 
           <!-- SAVED LISTS TAB -->
           <div id="tab-lists" class="tab-pane">
-            <form id="save-list-form" class="add-form">
-              <input id="list-name-input" type="text" maxlength="36" placeholder="Liste adı..." />
+            <form autocomplete="off" novalidate id="save-list-form" class="add-form">
+              <input autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" id="list-name-input" type="text" maxlength="36" placeholder="Liste adı..." />
               <button class="btn btn-green" type="submit">Kaydet</button>
             </form>
 
@@ -313,7 +313,7 @@
           <div class="theme-two-col">
             <section class="theme-section">
               <label class="theme-section-title" for="theme-font-select">Yazı Tipi</label>
-              <select id="theme-font-select" class="theme-select"></select>
+              <button type="button" id="theme-font-select" class="choice theme-select"></button>
             </section>
 
             <section class="theme-section">
@@ -386,7 +386,7 @@
 
           <div class="form-group">
             <label for="profile-name">Takma Ad</label>
-            <input id="profile-name" type="text" maxlength="20" placeholder="Adın" />
+            <input autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" id="profile-name" type="text" maxlength="20" placeholder="Adın" />
           </div>
 
           <div class="form-group">
@@ -394,7 +394,7 @@
               <label for="profile-bio-input">Profil Açıklaması</label>
               <span id="profile-bio-count" class="profile-char-count">0/140</span>
             </div>
-            <textarea
+            <textarea autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off"
               id="profile-bio-input"
               class="profile-bio-textarea"
               rows="3"

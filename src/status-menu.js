@@ -19,7 +19,7 @@ export function initStatusMenu(presence, onChange) {
     for (const trigger of triggers) {
       trigger.dataset.status = status;
       trigger.textContent = statuses[status][0];
-      trigger.title = until ? 'Bitiş zamanı ' + new Date(until).toLocaleString('tr-TR') : 'Durumu değiştir';
+      trigger.dataset.tip = until ? 'Bitiş zamanı ' + new Date(until).toLocaleString('tr-TR') : 'Durumu değiştir';
       trigger.setAttribute('aria-label', 'Durumu değiştir, ' + trigger.textContent);
     }
     if (previous !== status) onChange(status);
@@ -86,8 +86,8 @@ export function initStatusMenu(presence, onChange) {
       row.append(btn);
       if (status !== 'online') {
         const arrow = button('›', () => durations(status));
-        arrow.title = label + ' için süre seç';
-        arrow.setAttribute('aria-label', arrow.title);
+        arrow.dataset.tip = label + ' için süre seç';
+        arrow.setAttribute('aria-label', arrow.dataset.tip);
         row.append(arrow);
       }
       menu.append(row);

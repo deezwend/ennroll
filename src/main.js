@@ -1,3 +1,4 @@
+import { initControls, setChoices, colorButton, textField } from './controls.js';
 import { invoke } from '@tauri-apps/api/core';
 import { createChat } from './chat.js';
 import { listen } from '@tauri-apps/api/event';
@@ -373,7 +374,8 @@ function renderColorSwatches() {
     btn.type = 'button';
     btn.className = 'swatch' + (activeColor === color ? ' selected' : '');
     btn.style.background = color;
-    btn.title = color;
+    btn.dataset.tip = color;
+    btn.setAttribute('aria-label', color);
     btn.addEventListener('click', () => {
       appState.profileDraft.color = color;
       renderColorSwatches();
@@ -633,14 +635,9 @@ async function refreshNetworkIps() {
     els.hostIpDisplay.textContent = appState.selectedIp || '-';
 
     if (appState.networkIps.length > 1) {
-      els.ipSelect.innerHTML = '';
-      appState.networkIps.forEach((item) => {
-        const opt = document.createElement('option');
-        opt.value = item.ip;
-        opt.textContent = `${item.ip} — ${item.label}`;
-        if (item.ip === appState.selectedIp) opt.selected = true;
-        els.ipSelect.appendChild(opt);
-      });
+      setChoices(els.ipSelect, appState.networkIps.map(({ip, label}) => ({
+        id: ip, name: `${ip} — ${label}`,
+      })), appState.selectedIp);
       els.ipSelect.classList.remove('hidden');
     } else {
       els.ipSelect.classList.add('hidden');
@@ -716,10 +713,19 @@ function ensureNickname() {
   return name;
 }
 
+function readPort(field) {
+  const port = Number(field.value || 45454);
+  if (Number.isInteger(port) && port >= 1024 && port <= 65535) return port;
+  showToast('Port 1024 ile 65535 aras�nda olmal�.', true);
+  field.select();
+  return null;
+}
+
 async function handleCreateRoom() {
   const name = ensureNickname();
   if (!name) return;
-  const port = parseInt(els.hostPort.value, 10) || 45454;
+  const port = readPort(els.hostPort);
+  if (!port) return;
   const roomName = els.hostRoomName.value.trim() || `${name}'in Odası`;
 
   els.createRoomBtn.disabled = true;
@@ -788,7 +794,8 @@ async function handleJoinRoom() {
   const name = ensureNickname();
   if (!name) return;
   const hostIp = els.joinIp.value.trim();
-  const port = parseInt(els.joinPort.value, 10) || 45454;
+  const port = readPort(els.joinPort);
+  if (!port) return;
   if (!hostIp) {
     showToast('Oda sahibinin IP adresini gir.', true);
     els.joinIp.focus();
@@ -1056,13 +1063,13 @@ function applyRoomState(state) {
   els.readyModeBtn.textContent = readyMode ? 'Düzenlemeye Dön' : 'Hazır Moda Geç';
   els.readyModeBtn.classList.toggle('btn-green', !readyMode);
   els.readyModeBtn.classList.toggle('btn-outline', readyMode);
-  els.readyModeBtn.title = !readyMode && state.options.length < 2 ? 'En az 2 seçenek ekleyin' : '';
+  els.readyModeBtn.dataset.tip = !readyMode && state.options.length < 2 ? 'En az 2 seçenek ekleyin' : '';
 
   els.spinBtn.disabled = !canSpin;
-  els.spinBtn.title = !readyMode ? 'Önce hazır moda geçin' : '';
+  els.spinBtn.dataset.tip = !readyMode ? 'Önce hazır moda geçin' : '';
   els.wheelCenterBtn.disabled = !canSpin;
   els.wheelCenterBtn.textContent = readyMode ? 'ÇEVİR' : 'KİLİTLİ';
-  els.wheelCenterBtn.title = !readyMode ? 'Önce hazır moda geçin' : '';
+  els.wheelCenterBtn.dataset.tip = !readyMode ? 'Önce hazır moda geçin' : '';
 
   els.optionInput.disabled = optionsLocked;
   els.addOptionBtn.disabled = optionsLocked;
@@ -1103,12 +1110,12 @@ function renderUsers(users) {
     const pill = document.createElement('button');
     pill.type = 'button';
     pill.className = 'user-pill';
-    pill.title = u.is_host ? `${u.name} (Kurucu)` : u.name;
+    pill.dataset.tip = u.is_host ? `${u.name} (Kurucu)` : u.name;
     const self = u.id === appState.myUserId;
     const status = self ? appState.presence.status : statusOf(u);
-    pill.title += ' · ' + statusLabel(status, self);
-    pill.title += self ? ' · Profilim' : ' · Sohbet başlat';
-    pill.setAttribute('aria-label', pill.title);
+    pill.dataset.tip += ' · ' + statusLabel(status, self);
+    pill.dataset.tip += self ? ' · Profilim' : ' · Sohbet başlat';
+    pill.setAttribute('aria-label', pill.dataset.tip);
     pill.classList.toggle('is-host', u.is_host);
 
     const avatar = document.createElement('span');
@@ -1156,8 +1163,7 @@ function renderOptions(options, locked) {
     body.className = 'option-body';
 
     if (appState.editingOptionId === opt.id && !locked) {
-      const editInput = document.createElement('input');
-      editInput.type = 'text';
+      const editInput = textField();
       editInput.maxLength = 48;
       editInput.className = 'option-edit-input';
       editInput.value = opt.text;
@@ -1188,7 +1194,7 @@ function renderOptions(options, locked) {
       const title = document.createElement('div');
       title.className = 'option-text';
       title.textContent = opt.text;
-      title.title = opt.text;
+      title.dataset.tip = opt.text;
 
       const author = document.createElement('div');
       author.className = 'author-badge';
@@ -1425,6 +1431,7 @@ function closeWinnerModal() {
 
 // Event bindings
 els.joinIp.value = appState.lastJoinIp;
+initControls(showToast);
 els.joinPort.value = appState.lastJoinPort;
 const setIdle = initStatusMenu(appState.presence, status => {
   if (!appState.roomState) return;
@@ -1457,8 +1464,8 @@ function setupPanel(name, label, collapseOnNarrow) {
     const collapsed = saved === null ? collapseOnNarrow && compactRoom.matches : saved === 'collapsed';
     room.classList.toggle(name + '-collapsed', collapsed);
     toggle.setAttribute('aria-expanded', String(!collapsed));
-    toggle.title = label + (collapsed ? ' genişlet' : ' daralt');
-    toggle.setAttribute('aria-label', toggle.title);
+    toggle.dataset.tip = label + (collapsed ? ' genişlet' : ' daralt');
+    toggle.setAttribute('aria-label', toggle.dataset.tip);
   }
   function setExpanded(expanded) {
     localStorage.setItem(key(), expanded ? 'expanded' : 'collapsed');
@@ -1593,7 +1600,8 @@ els.ipSelect.addEventListener('change', () => {
 
 els.copyHostIpBtn.addEventListener('click', () => {
   if (!appState.selectedIp) return;
-  const port = parseInt(els.hostPort.value, 10) || 45454;
+  const port = readPort(els.hostPort);
+  if (!port) return;
   copyText(`${appState.selectedIp}:${port}`, 'IP ve port kopyalandı');
 });
 
@@ -1985,18 +1993,7 @@ function renderSettingsModal() {
     });
   }
 
-  // Font select
-  if (els.themeFontSelect) {
-    if (els.themeFontSelect.options.length === 0) {
-      FONT_PRESETS.forEach((font) => {
-        const opt = document.createElement('option');
-        opt.value = font.id;
-        opt.textContent = font.name;
-        els.themeFontSelect.appendChild(opt);
-      });
-    }
-    els.themeFontSelect.value = prefs.fontId;
-  }
+  setChoices(els.themeFontSelect, FONT_PRESETS, prefs.fontId);
 
   // Segmented controls
   renderSegmentedButtons(els.themeSizeGroup, FONT_SIZE_PRESETS, prefs.fontSizeId, (id) => {
@@ -2037,10 +2034,7 @@ function renderSettingsModal() {
 
       info.append(label, hexText);
 
-      const input = document.createElement('input');
-      input.type = 'color';
-      input.className = 'theme-color-input';
-      input.value = resolved.colors[field.key];
+      const input = colorButton(resolved.colors[field.key]);
       input.setAttribute('aria-label', field.label);
       input.addEventListener('input', () => {
         appState.themePrefs = {
