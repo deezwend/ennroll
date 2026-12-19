@@ -101,6 +101,8 @@ def join(p):
 
 VIDEO = "dQw4w9WgXcQ"
 SECOND = "jNQXAC9IVRw"
+COLD = "9bZkp7q19f0"
+LONG = "HtSuA80QTyo"
 MISSING = "aaaaaaaaaaa"
 CURRENT = ".music-compact-title"
 SUBTITLE = ".music-compact-sub"
@@ -116,17 +118,41 @@ def wait_playing(p, timeout=240000):
     )
 
 
+def cached(i):
+    folder = media(i)
+    return len(list(folder.iterdir())) if folder.exists() else 0
+
+
+def wait_cached(p, count, timeout=240):
+    deadline = time.time() + timeout
+    while min(cached(0), cached(1)) < count and time.time() < deadline:
+        p.wait_for_timeout(250)
+    assert min(cached(0), cached(1)) == count, (cached(0), cached(1))
+
+
+def track_first_sound(p):
+    """Records where each track is when it first becomes audible."""
+    p.evaluate("""() => { window.firsts = {}; setInterval(() => { for (const a of sounds)
+      if (!a.paused && a.currentTime > 0 && !(a.src in firsts)) firsts[a.src] = a.currentTime }, 20) }""")
+
+
+def first_sound(p):
+    return p.evaluate("firsts[sounds.at(-1).src]")
+
+
 def position(p):
     return p.evaluate("sounds.at(-1).currentTime")
 
 
-def add_link(p, video, button):
+def add_link(p, video, button, before=None):
     p.get_by_label("Parça bağlantısı").fill("https://youtu.be/" + video)
     p.wait_for_function(
         "!document.querySelector('.ml-preview-title')?.textContent.includes('YouTube V')"
     )
     print("preview", p.locator(".ml-source-preview").inner_text().replace("\n", " | "))
     snap(p, "preview-" + video)
+    if before:
+        before()
     p.get_by_role("button", name=button, exact=True).last.click()
     p.wait_for_selector(".ml-panel", state="hidden", timeout=300000)
 
@@ -151,27 +177,26 @@ with sync_playwright() as pw:
         click(b, "#join-room-btn")
         join(b)
 
-        a.evaluate(
-            """() => { window.notes = new Set(); setInterval(() => {
-              const text = document.querySelector('.ml-progress')?.textContent; if (text) notes.add(text) }, 40) }"""
-        )
+        for p in (a, b):
+            track_first_sound(p)
+        assert not a.locator(".ml-tab").count()
         click(a, ".music-sidebar-footer .btn-primary")
         click(a, ".ml-head-actions .ml-btn-primary")
         start = time.time()
-        add_link(a, VIDEO, "Şimdi Çal")
-        print("first download with setup", round(time.time() - start, 1), "s")
-        notes = a.evaluate("[...notes]")
-        print("progress", notes[:3], "...", notes[-3:])
-        assert any("İndiriliyor" in n for n in notes)
-        wait_playing(a)
-        assert position(a) < 6, "the person who adds a track hears its beginning"
+
+        def everyone_has_it():
+            wait_cached(a, 1)
+            print("pasted link cached for both", round(time.time() - start, 1), "s")
+
+        add_link(a, VIDEO, "Şimdi Çal", everyone_has_it)
         start = time.time()
-        b.wait_for_timeout(400)
-        print("guest while waiting:", b.locator(SUBTITLE).first.inner_text())
-        wait_playing(b)
-        b.wait_for_timeout(3500)
-        print("guest ready", round(time.time() - start, 1), "s", state(a), state(b))
+        for p in (a, b):
+            wait_playing(p, 10000)
+        print("cached track started in", round(time.time() - start, 1), "s")
+        a.wait_for_timeout(3500)
+        print("together", state(a), state(b), first_sound(a), first_sound(b))
         assert abs(position(a) - position(b)) < 0.15
+        assert first_sound(a) < 1 and first_sound(b) < 1, "both hear the beginning"
         assert "Never Gonna" in b.locator(CURRENT).first.inner_text()
         assert b.locator(".music-compact-badge.has-cover").count()
         assert not a.locator("iframe").count()
@@ -207,6 +232,26 @@ with sync_playwright() as pw:
         print("cached replay in", round(time.time() - start, 2), "s")
         for i in range(2):
             (work / str(i) / "Ennroll/tools-off").rename(work / str(i) / "Ennroll/tools")
+
+        # A button pressed right after pasting: both download, then start together.
+        click(a, ".ml-head-actions .ml-btn-primary")
+        start = time.time()
+        add_link(a, COLD, "Şimdi Çal")
+        for p in (a, b):
+            p.wait_for_function(
+                "sounds.at(-1).duration > 240 && sounds.at(-1).currentTime > 0.3",
+                timeout=120000,
+            )
+        print("cold track started in", round(time.time() - start, 1), "s")
+        print("first sound", first_sound(a), first_sound(b))
+        assert first_sound(a) < 1 and first_sound(b) < 1, "both hear the beginning"
+
+        early = "id => window.__TAURI_INTERNALS__.invoke('prepare_audio', {id, early: true})"
+        before = cached(0)
+        assert a.evaluate(early, "yt:" + LONG) is False
+        assert cached(0) == before
+        assert a.evaluate(early, "yt:" + COLD) is True
+        print("long videos are not downloaded early")
 
         missing = {"id": "yt:" + MISSING, "title": "Yok", "artist": "", "duration_ms": 0}
         music(a, op="clear")

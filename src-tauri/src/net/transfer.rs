@@ -254,6 +254,22 @@ pub async fn share_audio(
 }
 
 #[tauri::command]
+pub async fn prepare_audio(
+    app: AppHandle,
+    state: State<'_, AppNetState>,
+    id: String,
+    early: bool,
+) -> Result<bool, String> {
+    let host = matches!(*state.session.lock().await, ActiveSession::Host(_));
+    crate::ytdlp::prepare(&app, &id, host, early).await
+}
+
+#[tauri::command]
+pub async fn prepare_tools(app: AppHandle) -> Result<(), String> {
+    crate::ytdlp::prepare_tools(&app).await
+}
+
+#[tauri::command]
 pub async fn audio_bytes(
     app: AppHandle,
     state: State<'_, AppNetState>,

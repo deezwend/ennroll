@@ -1,5 +1,5 @@
 import './music-library.css';
-import { textField, setChoices } from './controls.js';
+import { textField } from './controls.js';
 
 export const MAX_FILE_BYTES = 32 * 1024 * 1024;
 export const STORAGE_KEY = 'ennroll_music_library_v1';
@@ -21,28 +21,12 @@ const ALLOWED_AUDIO_MIMES = [
 const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const SPOTIFY_ID_RE = /^[A-Za-z0-9]{15,32}$/;
 
-const TABS = [
-  { id: 'room', label: 'Oda' },
-  { id: 'personal', label: 'Kişisel' },
-  { id: 'favorites', label: 'Favoriler' },
-  { id: 'recent', label: 'Son Çalınan' },
-  { id: 'top', label: 'En Çok' },
-  { id: 'history', label: 'Geçmiş' },
-  { id: 'offline', label: 'Çevrimdışı' },
-  { id: 'playlists', label: 'Listeler' },
-  { id: 'cache', label: 'Önbellek' },
-];
-
 function clampText(value, maxLen) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
 }
 
 function safeLowerTr(value) {
   return String(value ?? '').toLocaleLowerCase('tr');
-}
-
-function makeLocalId(prefix = 'pl') {
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
 function decodeName(segment) {
@@ -385,7 +369,7 @@ function createHiddenAudioFileInput() {
   return { holder, input: holder.querySelector('input') };
 }
 
-export function createLibrary({ send, toast, importAudio, cache, wheel, lookup } = {}) {
+export function createLibrary({ send, toast, importAudio, cache, wheel, lookup, prepare } = {}) {
   const notify = (msg, isError = false) => {
     if (typeof toast === 'function') toast(msg, isError);
   };
@@ -394,7 +378,6 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
   let root = null;
   let room = null;
   let me = '';
-  let activeTab = 'room';
   let search = '';
   let addOpen = false;
   let busy = false;
@@ -403,14 +386,11 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
   let editingTrackId = '';
   let editDraft = { heading: '', artist: '' };
   let confirmKey = '';
-  let playlistScope = 'room';
-  let selectedPlaylistId = '';
-  let newPlaylistName = '';
   let cacheState = { bytes: 0, ids: [], pinned: [] };
-  let cacheLoaded = false;
   let store = loadPersonalStore();
   const lookupCache = new Map();
   const lookupPending = new Set();
+  let preparedDraftIds = new Set();
   let drawerUpdatePreview = null;
   let drawerProgressEl = null;
   let addDraft = {
@@ -440,21 +420,6 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
     return raw.map(normalizeTrack).filter(Boolean);
   }
 
-  function roomPlaylists() {
-    const raw = Array.isArray(roomMusic().playlists) ? roomMusic().playlists : [];
-    return raw
-      .filter((p) => p && p.id)
-      .map((p) => ({
-        id: String(p.id),
-        name: clampText(p.name || 'Liste', MAX_PLAYLIST_NAME_LEN),
-        tracks: Array.isArray(p.tracks) ? p.tracks.map(String) : [],
-      }));
-  }
-
-  function roomHistoryIds() {
-    return Array.isArray(roomMusic().history) ? roomMusic().history.map(String) : [];
-  }
-
   function joinedChannelId() {
     return getJoinedChannelId(room, me);
   }
@@ -466,19 +431,6 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
 
   function canManage() {
     return isMusicManager(room, me);
-  }
-
-  function trackMap() {
-    const map = new Map();
-    for (const item of roomLibrary()) {
-      map.set(item.id, item);
-    }
-    for (const item of Object.values(store.tracks)) {
-      if (!map.has(item.id)) {
-        map.set(item.id, item);
-      }
-    }
-    return map;
   }
 
   function personalEntry(id) {
@@ -523,7 +475,6 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
           ids: Array.isArray(result.ids) ? result.ids.map(String) : [],
           pinned: Array.isArray(result.pinned) ? result.pinned.map(String) : [],
         };
-        cacheLoaded = true;
       }
       render();
     } catch {
@@ -573,7 +524,24 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
     syncProgressEl();
   }
 
+  function callPrepare(id, full) {
+    if (!id || typeof prepare !== 'function') return;
+    try {
+      const res = prepare(id, Boolean(full));
+      if (res && typeof res.catch === 'function') res.catch(() => {});
+    } catch {
+      // Early download is best-effort and must never break adding.
+    }
+  }
+
+  function prepareDraftOnce(id) {
+    if (!id || preparedDraftIds.has(id)) return;
+    preparedDraftIds.add(id);
+    callPrepare(id, false);
+  }
+
   function resetAddDraft() {
+    preparedDraftIds = new Set();
     addDraft = {
       sourceUrl: '',
       pendingFile: null,
@@ -607,6 +575,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
         if (addOpen && addDraft.parsed?.kind === 'youtube' && addDraft.parsed.id === id) {
           addDraft.lookedUp = entry;
           if (typeof drawerUpdatePreview === 'function') drawerUpdatePreview();
+          if (entry) prepareDraftOnce(id);
         }
       })
       .catch(() => {
@@ -664,6 +633,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
     if (parsed.kind === 'youtube') {
       if (lookupCache.has(parsed.id)) {
         addDraft.lookedUp = lookupCache.get(parsed.id);
+        if (addOpen && addDraft.lookedUp) prepareDraftOnce(parsed.id);
       } else {
         requestLookup(parsed.id);
       }
@@ -696,6 +666,10 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
       notify(msg, true);
       render();
       return;
+    }
+
+    if (sourceParsed.kind === 'youtube') {
+      callPrepare(sourceParsed.id, true);
     }
 
     const needsImport =
@@ -812,54 +786,8 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
     if (!ok) render();
   }
 
-  function tracksForTab(tabId) {
-    const map = trackMap();
-    const cached = getCachedSet();
-    switch (tabId) {
-      case 'room':
-        return roomLibrary();
-      case 'personal':
-        return Object.values(store.tracks).sort((a, b) => (b.added_at || 0) - (a.added_at || 0));
-      case 'favorites':
-        return Object.values(store.tracks)
-          .filter((t) => t.favorite)
-          .sort((a, b) => (b.last_played_at || b.added_at || 0) - (a.last_played_at || a.added_at || 0));
-      case 'recent':
-        return Object.values(store.tracks)
-          .filter((t) => t.last_played_at > 0)
-          .sort((a, b) => b.last_played_at - a.last_played_at);
-      case 'top':
-        return Object.values(store.tracks)
-          .filter((t) => t.play_count > 0)
-          .sort((a, b) => b.play_count - a.play_count || (b.last_played_at || 0) - (a.last_played_at || 0));
-      case 'history':
-        return roomHistoryIds().map((id) => map.get(id) || normalizeTrack({ id, title: id }));
-      case 'offline': {
-        const list = [];
-        const seen = new Set();
-        for (const id of cached) {
-          seen.add(id);
-          list.push(map.get(id) || normalizeTrack({ id, title: `Önbellek (${id.slice(0, 8)})` }));
-        }
-        return list.filter(Boolean);
-      }
-      default:
-        return [];
-    }
-  }
-
   function visibleTracksForWheel() {
-    if (activeTab === 'playlists') {
-      const lists = playlistScope === 'room' ? roomPlaylists() : store.playlists;
-      const pl = lists.find((p) => p.id === selectedPlaylistId) || lists[0];
-      if (!pl) return [];
-      const map = trackMap();
-      return pl.tracks.map((id) => map.get(id) || normalizeTrack({ id, title: id })).filter(Boolean);
-    }
-    if (activeTab === 'cache') {
-      return filterTracks(tracksForTab('offline'), search);
-    }
-    return filterTracks(tracksForTab(activeTab), search);
+    return filterTracks(roomLibrary(), search);
   }
 
   function renderAddDrawer() {
@@ -1045,15 +973,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
     syncProgressEl();
   }
 
-  function renderTrackCard(track, options = {}) {
-    const {
-      context = activeTab,
-      playlistId = '',
-      playlistIndex = -1,
-      personalPlaylist = false,
-      showRank = false,
-    } = options;
-
+  function renderTrackCard(track) {
     const kind = trackSourceKind(track.id);
     const pEntry = personalEntry(track.id);
     const cachedSet = getCachedSet();
@@ -1093,25 +1013,9 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
     }
     if (isPinned) meta.append(makeBadge('Sabit', 'is-pin'));
     else if (isCached) meta.append(makeBadge('Çevrimdışı', 'is-audio'));
-    if (showRank && pEntry?.play_count) {
-      meta.append(el('span', '', `${pEntry.play_count} kez çalındı`));
-    }
     info.append(meta);
     lead.append(info);
     top.append(lead);
-
-    const rightControls = el('div', 'ml-item-actions');
-    const favBtn = makeBtn(
-      pEntry?.favorite ? '★ Favori' : '☆ Favori',
-      pEntry?.favorite ? 'ml-btn ml-btn-sm ml-btn-gold is-active' : 'ml-btn ml-btn-sm',
-      () => {
-        ensurePersonal(track, { favorite: !pEntry?.favorite });
-        render();
-      },
-      pEntry?.favorite ? 'Favorilerden çıkar' : 'Favorilere ekle',
-    );
-    rightControls.append(favBtn);
-    top.append(rightControls);
     card.append(top);
 
     if (isEditing) {
@@ -1212,16 +1116,6 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
       );
     }
 
-    if (!pEntry) {
-      actions.append(
-        makeBtn('Kişisele Ekle', 'ml-btn ml-btn-sm', () => {
-          ensurePersonal(track);
-          notify('Kişisel kütüphaneye kaydedildi.');
-          render();
-        }),
-      );
-    }
-
     actions.append(
       makeBtn('Düzenle', 'ml-btn ml-btn-sm', () => {
         editingTrackId = track.id;
@@ -1230,7 +1124,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
       }),
     );
 
-    if (typeof cache === 'function' && isCacheableId(track.id) && (isCached || context === 'offline' || context === 'cache')) {
+    if (typeof cache === 'function' && isCacheableId(track.id) && isCached) {
       actions.append(
         makeBtn(
           isPinned ? 'Sabiti Kaldır' : 'Sabitle',
@@ -1241,70 +1135,10 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
       );
     }
 
-    // Add to playlist selector (uses themed setChoices from src/controls.js)
-    const playlistItems = [
-      ...(manager ? roomPlaylists() : []).map((p) => ({ id: `room:${p.id}`, name: `Oda: ${p.name}` })),
-      ...store.playlists.map((p) => ({ id: `local:${p.id}`, name: `Kişisel: ${p.name}` })),
-    ];
-    if (playlistItems.length > 0 && context !== 'playlists') {
-      const pickerWrap = el('div', 'ml-playlist-picker');
-      const choiceBtn = el('button', 'choice');
-      choiceBtn.setAttribute('aria-label', 'Listeye ekle');
-      setChoices(choiceBtn, playlistItems, playlistItems[0].id);
-      const addToPlBtn = makeBtn('+ Liste', 'ml-btn ml-btn-sm', () => {
-        const picked = choiceBtn.value || playlistItems[0].id;
-        const [scope, pid] = picked.split(':');
-        if (scope === 'room') {
-          dispatch(
-            { op: 'playlist_add', playlist: pid, id: track.id },
-            { onSuccess: () => notify('Oda listesine eklendi.') },
-          );
-        } else {
-          const targetPl = store.playlists.find((p) => p.id === pid);
-          if (targetPl) {
-            targetPl.tracks.push(track.id);
-            ensurePersonal(track);
-            persist();
-            notify('Kişisel listeye eklendi.');
-            render();
-          }
-        }
-      });
-      pickerWrap.append(choiceBtn, addToPlBtn);
-      actions.append(pickerWrap);
-    }
-
-    // Context-specific removal controls
-    if (context === 'playlists' && playlistId && playlistIndex >= 0) {
-      if (personalPlaylist) {
-        actions.append(
-          makeBtn('Listeden Çıkar', 'ml-btn ml-btn-sm ml-btn-danger', () => {
-            const pl = store.playlists.find((p) => p.id === playlistId);
-            if (!pl) return;
-            pl.tracks.splice(playlistIndex, 1);
-            persist();
-            render();
-          }),
-        );
-      } else if (manager) {
-        actions.append(
-          makeBtn('Listeden Çıkar', 'ml-btn ml-btn-sm ml-btn-danger', () => {
-            dispatch({ op: 'playlist_remove', playlist: playlistId, index: playlistIndex });
-          }),
-        );
-      }
-    } else if (context === 'room' && manager) {
+    if (manager) {
       const key = `forget:${track.id}`;
       actions.append(
         makeBtn('Odadan Sil', 'ml-btn ml-btn-sm ml-btn-danger', () => {
-          confirmKey = confirmKey === key ? '' : key;
-          render();
-        }),
-      );
-    } else if (['personal', 'favorites', 'recent', 'top'].includes(context) && pEntry) {
-      const key = `local-del:${track.id}`;
-      actions.append(
-        makeBtn('Kaldır', 'ml-btn ml-btn-sm ml-btn-danger', () => {
           confirmKey = confirmKey === key ? '' : key;
           render();
         }),
@@ -1330,296 +1164,9 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
         }),
       );
       card.append(bar);
-    } else if (confirmKey === `local-del:${track.id}`) {
-      const bar = el('div', 'ml-confirm');
-      bar.append(
-        el('span', '', 'Bu parça kişisel kütüphaneden kaldırılsın mı?'),
-        el('div', 'ml-item-actions'),
-      );
-      bar.lastChild.append(
-        makeBtn('Evet, Kaldır', 'ml-btn ml-btn-sm ml-btn-danger', () => {
-          confirmKey = '';
-          delete store.tracks[track.id];
-          persist();
-          notify('Parça kişisel kütüphaneden kaldırıldı.');
-          render();
-        }),
-        makeBtn('Vazgeç', 'ml-btn ml-btn-sm', () => {
-          confirmKey = '';
-          render();
-        }),
-      );
-      card.append(bar);
     }
 
     return card;
-  }
-
-  function renderPlaylistsView(body) {
-    const scopeBar = el('div', 'ml-scope-bar');
-    const seg = el('div', 'ml-segmented');
-    const roomBtn = makeBtn(`Oda (${roomPlaylists().length})`, playlistScope === 'room' ? 'is-active' : '', () => {
-      playlistScope = 'room';
-      selectedPlaylistId = '';
-      render();
-    });
-    const localBtn = makeBtn(`Kişisel (${store.playlists.length})`, playlistScope === 'local' ? 'is-active' : '', () => {
-      playlistScope = 'local';
-      selectedPlaylistId = '';
-      render();
-    });
-    seg.append(roomBtn, localBtn);
-    scopeBar.append(seg);
-    body.append(scopeBar);
-
-    // Create playlist form
-    const createRow = el('div', 'ml-row');
-    const nameInput = textField();
-    nameInput.className = 'ml-grow';
-    nameInput.maxLength = MAX_PLAYLIST_NAME_LEN;
-    nameInput.placeholder = playlistScope === 'room' ? 'Yeni oda listesi adı' : 'Yeni kişisel liste adı';
-    nameInput.value = newPlaylistName;
-    nameInput.addEventListener('input', () => {
-      newPlaylistName = nameInput.value;
-    });
-
-    const createAction = async () => {
-      const name = clampText(newPlaylistName, MAX_PLAYLIST_NAME_LEN);
-      if (!name) {
-        notify('Liste adı girin.', true);
-        return;
-      }
-      if (playlistScope === 'room') {
-        await dispatch(
-          { op: 'playlist', name },
-          {
-            onSuccess: () => {
-              newPlaylistName = '';
-              notify('Oda listesi oluşturuldu.');
-            },
-          },
-        );
-      } else {
-        const pl = { id: makeLocalId('pl'), name, tracks: [] };
-        store.playlists.push(pl);
-        selectedPlaylistId = pl.id;
-        newPlaylistName = '';
-        persist();
-        notify('Kişisel liste oluşturuldu.');
-        render();
-      }
-    };
-
-    nameInput.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') createAction();
-    });
-
-    const createBtn = makeBtn('Liste Oluştur', 'ml-btn ml-btn-primary', createAction);
-    createBtn.disabled = busy;
-    createRow.append(nameInput, createBtn);
-    if (playlistScope === 'local' || canManage()) body.append(createRow);
-
-    const lists = playlistScope === 'room' ? roomPlaylists() : store.playlists;
-    if (lists.length === 0) {
-      const empty = el('div', 'ml-empty');
-      empty.append(
-        el('strong', '', playlistScope === 'room' ? 'Henüz oda listesi yok' : 'Henüz kişisel liste yok'),
-        el('span', '', 'Yukarıdan yeni bir liste oluşturabilirsin.'),
-      );
-      body.append(empty);
-      return;
-    }
-
-    if (!selectedPlaylistId || !lists.some((p) => p.id === selectedPlaylistId)) {
-      selectedPlaylistId = lists[0].id;
-    }
-
-    const listGrid = el('div', 'ml-list');
-    const manager = canManage();
-    const hasChannel = Boolean(joinedChannelId());
-
-    for (const pl of lists) {
-      const card = el('div', pl.id === selectedPlaylistId ? 'ml-playlist-card is-active' : 'ml-playlist-card');
-      card.addEventListener('click', (event) => {
-        if (event.target.closest('button')) return;
-        selectedPlaylistId = pl.id;
-        render();
-      });
-
-      const left = el('div', 'ml-item-info');
-      left.append(
-        el('div', 'ml-playlist-name', pl.name),
-        el('div', 'ml-meta-line', `${pl.tracks.length} parça`),
-      );
-      card.append(left);
-
-      const right = el('div', 'ml-item-actions');
-      if (playlistScope === 'local') {
-        const enqueue = makeBtn('Sıraya ekle', 'ml-btn ml-btn-sm ml-btn-green', async () => {
-          const map = trackMap();
-          for (const id of pl.tracks) {
-            const track = map.get(id);
-            if (!track || id.startsWith('sp:')) continue;
-            const ok = await dispatch(roomLibrary().some(t => t.id === id)
-              ? { op: 'enqueue', id, mode: 'queue' } : { op: 'add', track, mode: 'queue' });
-            if (!ok) break;
-          }
-        });
-        enqueue.disabled = busy || !hasChannel || !pl.tracks.length;
-        right.append(enqueue);
-      }
-      if (playlistScope === 'room') {
-        const queuePlBtn = makeBtn(
-          'Sıraya Ekle',
-          'ml-btn ml-btn-sm ml-btn-green',
-          () => {
-            dispatch({ op: 'playlist_queue', playlist: pl.id }, { onSuccess: () => notify('Liste sıraya eklendi.') });
-          },
-          hasChannel ? 'Tüm listeyi kanal sırasına ekle' : 'Önce bir müzik kanalına katıl',
-        );
-        queuePlBtn.disabled = busy || !hasChannel || pl.tracks.length === 0;
-        right.append(queuePlBtn);
-      }
-
-      if (playlistScope === 'local' || manager) {
-        const key = `pl-del:${playlistScope}:${pl.id}`;
-        right.append(
-          makeBtn('Sil', 'ml-btn ml-btn-sm ml-btn-danger', () => {
-            confirmKey = confirmKey === key ? '' : key;
-            render();
-          }),
-        );
-      }
-
-      card.append(right);
-      listGrid.append(card);
-
-      if (confirmKey === `pl-del:${playlistScope}:${pl.id}`) {
-        const bar = el('div', 'ml-confirm');
-        bar.append(el('span', '', `"${pl.name}" listesi silinsin mi?`), el('div', 'ml-item-actions'));
-        bar.lastChild.append(
-          makeBtn('Evet, Sil', 'ml-btn ml-btn-sm ml-btn-danger', () => {
-            confirmKey = '';
-            if (playlistScope === 'room') {
-              dispatch({ op: 'playlist_delete', playlist: pl.id }, { onSuccess: () => notify('Oda listesi silindi.') });
-            } else {
-              store.playlists = store.playlists.filter((item) => item.id !== pl.id);
-              if (selectedPlaylistId === pl.id) selectedPlaylistId = '';
-              persist();
-              notify('Kişisel liste silindi.');
-              render();
-            }
-          }),
-          makeBtn('Vazgeç', 'ml-btn ml-btn-sm', () => {
-            confirmKey = '';
-            render();
-          }),
-        );
-        listGrid.append(bar);
-      }
-    }
-    body.append(listGrid);
-
-    const activePl = lists.find((p) => p.id === selectedPlaylistId);
-    if (!activePl) return;
-
-    const detailHead = el('div', 'ml-panel-head');
-    detailHead.append(
-      el('span', 'ml-panel-title', `${activePl.name} — Parçalar`),
-    );
-    body.append(detailHead);
-
-    const map = trackMap();
-    const resolvedTracks = activePl.tracks.map((id) => map.get(id) || normalizeTrack({ id, title: id }));
-    const filtered = search.trim()
-      ? resolvedTracks
-          .map((t, index) => ({ track: t, index }))
-          .filter(({ track }) => filterTracks([track], search).length > 0)
-      : resolvedTracks.map((track, index) => ({ track, index }));
-
-    if (filtered.length === 0) {
-      const empty = el('div', 'ml-empty');
-      empty.append(
-        el('strong', '', 'Listede parça yok'),
-        el('span', '', 'Diğer sekmelerdeki "+ Liste" seçeneği ile parça ekleyebilirsin.'),
-      );
-      body.append(empty);
-      return;
-    }
-
-    const trackList = el('div', 'ml-list');
-    for (const { track, index } of filtered) {
-      trackList.append(
-        renderTrackCard(track, {
-          context: 'playlists',
-          playlistId: activePl.id,
-          playlistIndex: index,
-          personalPlaylist: playlistScope === 'local',
-        }),
-      );
-    }
-    body.append(trackList);
-  }
-
-  function renderCacheView(body) {
-    const statGrid = el('div', 'ml-stat-grid');
-    const mkStat = (label, value) => {
-      const card = el('div', 'ml-stat-card');
-      card.append(el('span', 'ml-stat-label', label), el('span', 'ml-stat-value', value));
-      return card;
-    };
-    statGrid.append(
-      mkStat('Toplam Boyut', cacheLoaded ? formatBytes(cacheState.bytes) : '—'),
-      mkStat('Önbellekte', cacheLoaded ? String(cacheState.ids.length) : '—'),
-      mkStat('Sabitlenmiş', cacheLoaded ? String(cacheState.pinned.length) : '—'),
-    );
-    body.append(statGrid);
-
-    const row = el('div', 'ml-row');
-    row.append(
-      makeBtn('Yenile', 'ml-btn', () => refreshCache('stats')),
-      makeBtn('Önbelleği Temizle', 'ml-btn ml-btn-danger', () => {
-        confirmKey = confirmKey === 'cache-clear' ? '' : 'cache-clear';
-        render();
-      }),
-    );
-    body.append(row);
-
-    if (confirmKey === 'cache-clear') {
-      const bar = el('div', 'ml-confirm');
-      bar.append(
-        el('span', '', 'Sabitlenmemiş önbellek dosyaları silinsin mi?'),
-        el('div', 'ml-item-actions'),
-      );
-      bar.lastChild.append(
-        makeBtn('Evet, Temizle', 'ml-btn ml-btn-sm ml-btn-danger', () => {
-          confirmKey = '';
-          refreshCache('clear').then(() => notify('Önbellek temizlendi.'));
-        }),
-        makeBtn('Vazgeç', 'ml-btn ml-btn-sm', () => {
-          confirmKey = '';
-          render();
-        }),
-      );
-      body.append(bar);
-    }
-
-    const items = filterTracks(tracksForTab('offline'), search);
-    if (items.length === 0) {
-      const empty = el('div', 'ml-empty');
-      empty.append(
-        el('strong', '', 'Önbellekte ses dosyası yok'),
-        el('span', '', 'MP3, Ogg, WAV veya YouTube parçaları indirildiğinde burada görünür.'),
-      );
-      body.append(empty);
-      return;
-    }
-
-    const list = el('div', 'ml-list');
-    for (const track of items) {
-      list.append(renderTrackCard(track, { context: 'cache' }));
-    }
-    body.append(list);
   }
 
   function render() {
@@ -1630,7 +1177,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
     const manager = canManage();
     if (!room) {
       refs.banner.className = 'ml-banner is-warn';
-      refs.banner.textContent = 'Kişisel kütüphaneni yönetebilirsin. Paylaşmak için bir odaya katıl.';
+      refs.banner.textContent = 'Oda kütüphanesini görmek ve paylaşmak için bir odaya katıl.';
     } else if (!chId) {
       refs.banner.className = 'ml-banner is-warn';
       refs.banner.textContent = manager
@@ -1639,8 +1186,8 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
     } else {
       refs.banner.className = 'ml-banner hidden';
       refs.banner.textContent = manager
-        ? 'Yönetici/DJ: Parça ekleyebilir, oda kütüphanesini ve listeleri yönetebilirsin.'
-        : 'Üye: Parça ve liste ekleyebilirsin. Silme ve çıkarma işlemleri DJ veya oda sahibine aittir.';
+        ? 'Yönetici/DJ: Parça ekleyebilir ve oda kütüphanesini yönetebilirsin.'
+        : 'Üye: Parça ekleyebilirsin. Silme işlemleri DJ veya oda sahibine aittir.';
     }
 
     // Search clear button
@@ -1653,32 +1200,6 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
       ? `${wheelTracks.length} parçayı çarka gönder`
       : 'Çarka gönderilecek parça yok';
 
-    // Tabs
-    refs.tabs.replaceChildren();
-    const counts = {
-      room: roomLibrary().length,
-      personal: Object.keys(store.tracks).length,
-      favorites: Object.values(store.tracks).filter((t) => t.favorite).length,
-      recent: Object.values(store.tracks).filter((t) => t.last_played_at > 0).length,
-      top: Object.values(store.tracks).filter((t) => t.play_count > 0).length,
-      history: roomHistoryIds().length,
-      offline: getCachedSet().size,
-      playlists: roomPlaylists().length + store.playlists.length,
-      cache: cacheState.ids.length,
-    };
-
-    for (const tab of TABS) {
-      const btn = makeBtn('', activeTab === tab.id ? 'ml-tab is-active' : 'ml-tab', () => {
-        activeTab = tab.id;
-        confirmKey = '';
-        editingTrackId = '';
-        if (tab.id === 'cache' || tab.id === 'offline') refreshCache('stats');
-        render();
-      });
-      btn.append(el('span', '', tab.label), el('span', 'ml-tab-count', String(counts[tab.id] || 0)));
-      refs.tabs.append(btn);
-    }
-
     // Add drawer
     renderAddDrawer();
 
@@ -1686,17 +1207,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
     const body = refs.body;
     body.replaceChildren();
 
-    if (activeTab === 'playlists') {
-      renderPlaylistsView(body);
-      return;
-    }
-
-    if (activeTab === 'cache') {
-      renderCacheView(body);
-      return;
-    }
-
-    const items = filterTracks(tracksForTab(activeTab), search);
+    const items = filterTracks(roomLibrary(), search);
     if (items.length === 0) {
       const empty = el('div', 'ml-empty');
       if (search.trim()) {
@@ -1705,17 +1216,10 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
           el('span', '', `"${search.trim()}" için eşleşen parça yok.`),
         );
       } else {
-        const emptyMessages = {
-          room: ['Oda kütüphanesi boş', 'İlk parçayı eklemek için "Parça Ekle" düğmesini kullan.'],
-          personal: ['Kişisel kütüphane boş', 'Beğendiğin parçaları kaydederek burada saklayabilirsin.'],
-          favorites: ['Henüz favori parça yok', 'Parçalardaki ☆ Favori düğmesiyle favori ekleyebilirsin.'],
-          recent: ['Henüz son çalınan yok', 'Bir parça çaldığında burada listelenir.'],
-          top: ['Henüz istatistik yok', 'En çok çaldığın parçalar burada sıralanır.'],
-          history: ['Oda geçmişi boş', 'Oda içinde çalınan parçalar burada görünür.'],
-          offline: ['Çevrimdışı parça yok', 'Önbelleğe alınan ses dosyaları burada listelenir.'],
-        };
-        const [heading, desc] = emptyMessages[activeTab] || ['Parça yok', ''];
-        empty.append(el('strong', '', heading), el('span', '', desc));
+        empty.append(
+          el('strong', '', 'Oda kütüphanesi boş'),
+          el('span', '', 'İlk parçayı eklemek için "Parça Ekle" düğmesini kullan.'),
+        );
       }
       body.append(empty);
       return;
@@ -1723,12 +1227,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
 
     const list = el('div', 'ml-list');
     for (const track of items) {
-      list.append(
-        renderTrackCard(track, {
-          context: activeTab,
-          showRank: activeTab === 'top',
-        }),
-      );
+      list.append(renderTrackCard(track));
     }
     body.append(list);
   }
@@ -1777,11 +1276,10 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
     });
 
     const banner = el('div', 'ml-banner');
-    const tabs = el('div', 'ml-tabs');
     const addPanel = el('div', 'ml-panel hidden');
     const body = el('div', 'ml-body');
 
-    root.append(head, fileHolder, banner, tabs, addPanel, body);
+    root.append(head, fileHolder, banner, addPanel, body);
     container.append(root);
 
     refs = {
@@ -1791,7 +1289,6 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
       wheelBtn,
       fileInput,
       banner,
-      tabs,
       addPanel,
       body,
     };
@@ -1827,8 +1324,6 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup }
     progressText = '';
     editingTrackId = '';
     confirmKey = '';
-    selectedPlaylistId = '';
-    newPlaylistName = '';
     drawerUpdatePreview = null;
     drawerProgressEl = null;
     lookupCache.clear();

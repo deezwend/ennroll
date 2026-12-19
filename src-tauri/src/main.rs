@@ -272,6 +272,8 @@ fn main() {
             get_network_ips,
             net::transfer::cache_audio,
             net::transfer::audio_bytes,
+            net::transfer::prepare_audio,
+            net::transfer::prepare_tools,
             net::transfer::music_cache,
             net::transfer::download_audio,
             net::transfer::music_clock,

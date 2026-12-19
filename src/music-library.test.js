@@ -541,3 +541,262 @@ test('commitAdd for YouTube handles save vs queue/play, progress updates in plac
     globalThis.document = prevDocument;
   }
 });
+
+test('prepare(id, false) fires once per resolved YouTube draft and skips failed or stale lookups', async () => {
+  const { document } = createFakeDom();
+  const prevDocument = globalThis.document;
+  globalThis.document = document;
+  try {
+    const deferred = {};
+    const prepareCalls = [];
+    const lib = createLibrary({
+      send: async () => {},
+      toast: () => {},
+      cache: async () => ({ bytes: 0, ids: [], pinned: [] }),
+      lookup: (id) =>
+        new Promise((resolve, reject) => {
+          deferred[id] = { resolve, reject };
+        }),
+      prepare: (id, full) => {
+        prepareCalls.push([id, full]);
+      },
+    });
+    const host = document.createElement('div');
+    lib.mount(host);
+    await flushMicrotasks();
+    findButtonsByText(host, '+ Parça Ekle')[0].dispatchEvent('click');
+
+    const urlInput = host.querySelector('[aria-label="Parça bağlantısı"]');
+    const titleInput = host.querySelectorAll('input').find((i) => i.placeholder === 'Parça başlığı');
+    const artistInput = host.querySelectorAll('input').find((i) => i.placeholder === 'Sanatçı (isteğe bağlı)');
+
+    // Paste A then switch to B before A resolves
+    const idA = 'yt:aaaaaaaaaaa';
+    const idB = 'yt:bbbbbbbbbbb';
+    urlInput.value = `https://www.youtube.com/watch?v=${idA.slice(3)}`;
+    urlInput.dispatchEvent('input');
+    urlInput.value = `https://www.youtube.com/watch?v=${idB.slice(3)}`;
+    urlInput.dispatchEvent('input');
+
+    // Stale A resolves -> must NOT call prepare
+    deferred[idA].resolve({ title: 'Stale', artist: 'A' });
+    await flushMicrotasks();
+    assert.deepEqual(prepareCalls, []);
+
+    // Current B resolves -> calls prepare(idB, false) once
+    deferred[idB].resolve({ title: 'Real', artist: 'B' });
+    await flushMicrotasks();
+    assert.deepEqual(prepareCalls, [[idB, false]]);
+
+    // Typing in other fields or re-triggering URL input must NOT re-trigger
+    titleInput.value = 'Custom Title';
+    titleInput.dispatchEvent('input');
+    artistInput.value = 'Custom Artist';
+    artistInput.dispatchEvent('input');
+    urlInput.dispatchEvent('input');
+    assert.deepEqual(prepareCalls, [[idB, false]]);
+
+    // Failed lookup C -> must NOT call prepare
+    const idC = 'yt:ccccccccccc';
+    urlInput.value = `https://www.youtube.com/watch?v=${idC.slice(3)}`;
+    urlInput.dispatchEvent('input');
+    deferred[idC].reject(new Error('fail'));
+    await flushMicrotasks();
+    assert.deepEqual(prepareCalls, [[idB, false]]);
+
+    // Re-render drawer so 'Temizle' button appears, clear draft, then paste cached B again
+    lib.update(null, '');
+    findButtonsByText(host, 'Temizle')[0].dispatchEvent('click');
+    const nextUrlInput = host.querySelector('[aria-label="Parça bağlantısı"]');
+    nextUrlInput.value = idB;
+    nextUrlInput.dispatchEvent('input');
+    assert.deepEqual(prepareCalls, [[idB, false], [idB, false]]);
+    nextUrlInput.dispatchEvent('input');
+    assert.deepEqual(prepareCalls, [[idB, false], [idB, false]]);
+  } finally {
+    globalThis.document = prevDocument;
+  }
+});
+
+test('commitAdd calls prepare(id, true) before importAudio in all modes and ignores prepare errors', async () => {
+  const { document } = createFakeDom();
+  const prevDocument = globalThis.document;
+  globalThis.document = document;
+  try {
+    const events = [];
+    const sent = [];
+    const id = 'yt:dQw4w9WgXcQ';
+    const room = {
+      host_id: 'u1',
+      music: {
+        djs: [],
+        library: [],
+        playlists: [],
+        history: [],
+        channels: [{ id: 'c1', members: ['u1'], queue: [], index: 0, playing: false, updated_ms: 0 }],
+      },
+    };
+    let resolvePrepareSave;
+    const lib = createLibrary({
+      send: async (payload) => {
+        sent.push(payload);
+        events.push(`send:${payload.mode}`);
+      },
+      toast: () => {},
+      cache: async () => ({ bytes: 0, ids: [], pinned: [] }),
+      lookup: async () => ({ title: 'T', artist: 'A' }),
+      prepare: (pid, full) => {
+        events.push(`prepare:${pid}:${full}`);
+        if (full && sent.length === 0) {
+          return new Promise((resolve) => { resolvePrepareSave = resolve; });
+        }
+        if (full && sent.length === 1) {
+          throw new Error('sync boom');
+        }
+        return Promise.reject(new Error('async boom'));
+      },
+      importAudio: async (target) => {
+        events.push(`import:${target}`);
+        return { id: target, title: 'T', artist: 'A', duration_ms: 1000 };
+      },
+    });
+    const host = document.createElement('div');
+    lib.mount(host);
+    lib.update(room, 'u1');
+
+    // Mode 'save': finishes immediately without waiting for prepare promise
+    findButtonsByText(host, '+ Parça Ekle')[0].dispatchEvent('click');
+    let urlInput = host.querySelector('[aria-label="Parça bağlantısı"]');
+    urlInput.value = id;
+    urlInput.dispatchEvent('input');
+    await flushMicrotasks();
+    findButtonsByText(host, 'Odaya kaydet')[0].dispatchEvent('click');
+    await flushMicrotasks();
+    assert.deepEqual(events, [`prepare:${id}:false`, `prepare:${id}:true`, 'send:save']);
+    resolvePrepareSave(true);
+
+    // Mode 'queue': prepare(id, true) throws synchronously, still imports & sends
+    events.length = 0;
+    findButtonsByText(host, '+ Parça Ekle')[0].dispatchEvent('click');
+    urlInput = host.querySelector('[aria-label="Parça bağlantısı"]');
+    urlInput.value = id;
+    urlInput.dispatchEvent('input');
+    await flushMicrotasks();
+    findButtonsByText(host, 'Sıraya Ekle')[0].dispatchEvent('click');
+    await flushMicrotasks();
+    assert.deepEqual(events, [`prepare:${id}:false`, `prepare:${id}:true`, `import:${id}`, 'send:queue']);
+
+    // Mode 'play': prepare(id, true) rejects asynchronously, still imports & sends
+    events.length = 0;
+    findButtonsByText(host, '+ Parça Ekle')[0].dispatchEvent('click');
+    urlInput = host.querySelector('[aria-label="Parça bağlantısı"]');
+    urlInput.value = id;
+    urlInput.dispatchEvent('input');
+    await flushMicrotasks();
+    findButtonsByText(host, 'Şimdi Çal')[0].dispatchEvent('click');
+    await flushMicrotasks();
+    assert.deepEqual(events, [`prepare:${id}:false`, `prepare:${id}:true`, `import:${id}`, 'send:play']);
+  } finally {
+    globalThis.document = prevDocument;
+  }
+});
+
+test('tab bar and personal/playlist card actions are removed while room actions stay intact', async () => {
+  const { document } = createFakeDom();
+  const prevDocument = globalThis.document;
+  globalThis.document = document;
+  try {
+    const id = 'yt:dQw4w9WgXcQ';
+    const room = {
+      host_id: 'u1',
+      music: {
+        djs: [],
+        library: [{ id, title: 'Şarkı', artist: 'Sanatçı', duration_ms: 120000 }],
+        playlists: [{ id: 'pl1', name: 'Oda Liste', tracks: [id] }],
+        history: [id],
+        channels: [{ id: 'c1', members: ['u1'], queue: [], index: 0, playing: false, updated_ms: 0 }],
+      },
+    };
+    const lib = createLibrary({
+      send: async () => {},
+      toast: () => {},
+      cache: async () => ({ bytes: 500, ids: [id], pinned: [] }),
+      wheel: () => {},
+    });
+    const host = document.createElement('div');
+    lib.mount(host);
+    lib.update(room, 'u1');
+    await flushMicrotasks();
+
+    // No tab container or tab buttons
+    assert.equal(host.querySelector('.ml-tabs'), null);
+    assert.equal(host.querySelectorAll('.ml-tab').length, 0);
+    const allLabels = host.querySelectorAll('button').map((b) => b.textContent);
+    for (const removed of ['Oda', 'Kişisel', 'Favoriler', 'Son Çalınan', 'En Çok', 'Geçmiş', 'Çevrimdışı', 'Listeler', 'Önbellek', 'Kişisele Ekle', '+ Liste', '☆ Favori', '★ Favori']) {
+      assert.equal(allLabels.includes(removed), false, `should not contain ${removed}`);
+    }
+
+    // Room controls & badges stay present
+    for (const kept of ['+ Parça Ekle', 'Çark', 'Çal', 'Sıraya ekle', 'Bağlantıyı Kopyala', 'Düzenle', 'Sabitle', 'Odadan Sil']) {
+      assert.ok(allLabels.includes(kept), `should contain ${kept}`);
+    }
+    assert.equal(host.querySelector('.ml-item-title').textContent, 'Şarkı');
+    assert.ok(host.querySelectorAll('.ml-badge').some((b) => b.textContent === 'Çevrimdışı'));
+  } finally {
+    globalThis.document = prevDocument;
+  }
+});
+
+test('existing personal store favorites and playlists survive library load, edit, and save', async () => {
+  const { document } = createFakeDom();
+  const prevDocument = globalThis.document;
+  const prevStorage = globalThis.localStorage;
+  const storage = createMemoryStorage();
+  globalThis.document = document;
+  globalThis.localStorage = storage;
+  try {
+    const initial = {
+      tracks: {
+        t1: {
+          id: 't1',
+          title: 'Eski Başlık',
+          artist: 'Eski Sanatçı',
+          duration_ms: 60000,
+          added_at: 100,
+          last_played_at: 200,
+          play_count: 5,
+          favorite: true,
+        },
+      },
+      playlists: [{ id: 'p1', name: 'Benim Listem', tracks: ['t1'] }],
+    };
+    savePersonalStore(initial, storage);
+
+    const lib = createLibrary({
+      send: async () => {},
+      toast: () => {},
+      cache: async () => ({ bytes: 0, ids: [], pinned: [] }),
+    });
+    const host = document.createElement('div');
+    lib.mount(host);
+    lib.update({
+      host_id: 'u1',
+      music: {
+        djs: [],
+        library: [{ id: 't1', title: 'Oda Başlık', artist: 'Oda Sanatçı', duration_ms: 60000 }],
+        playlists: [],
+        history: [],
+        channels: [{ id: 'c1', members: ['u1'], queue: ['t1'], index: 0, playing: true, updated_ms: 0 }],
+      },
+    }, 'u1');
+    await flushMicrotasks();
+
+    const loaded = loadPersonalStore(storage);
+    assert.equal(loaded.tracks.t1.favorite, true);
+    assert.equal(loaded.tracks.t1.play_count, 6);
+    assert.deepEqual(loaded.playlists, initial.playlists);
+  } finally {
+    globalThis.document = prevDocument;
+    globalThis.localStorage = prevStorage;
+  }
+});

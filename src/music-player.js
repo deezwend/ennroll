@@ -3,6 +3,7 @@ const DEFAULT_VOLUME = 0.8;
 const DUCK_FACTOR = 0.25;
 const DUCK_DURATION_MS = 2200;
 const DRIFT_THRESHOLD_SEC = 0.095;
+const PREFETCH_COUNT = 3;
 
 function clamp01(value) {
   const num = Number(value);
@@ -71,22 +72,30 @@ function computeTargetMs(channel, track, currentNow) {
   return Math.max(0, target);
 }
 
-function getNextTrackId(channel, currentIndex, currentTrackId) {
-  if (!channel || channel.shuffle || channel.repeat === 'one') return null;
-  const queue = Array.isArray(channel.queue) ? channel.queue : [];
-  if (queue.length < 2) return null;
-  let nextId = null;
-  if (currentIndex + 1 < queue.length) {
-    nextId = queue[currentIndex + 1];
-  } else if (channel.repeat === 'all') {
-    nextId = queue[0];
+function getUpcomingTrackIds(channel, currentIndex, currentTrackId, limit = PREFETCH_COUNT) {
+  if (!channel || channel.repeat === 'one') return [];
+  if (channel.shuffle) {
+    const nextId = typeof channel.next === 'string' && channel.next ? channel.next : null;
+    if (!nextId || nextId === currentTrackId || isSpotifyTrack(nextId)) return [];
+    return [nextId];
   }
-  if (!nextId || nextId === currentTrackId) return null;
-  if (isSpotifyTrack(nextId)) return null;
-  return nextId;
+  const queue = Array.isArray(channel.queue) ? channel.queue : [];
+  if (queue.length < 2) return [];
+  const results = [];
+  const seen = new Set([currentTrackId]);
+  const maxSteps = channel.repeat === 'all' ? queue.length - 1 : queue.length - currentIndex - 1;
+  for (let step = 1; step <= maxSteps && results.length < limit; step++) {
+    const rawIdx = currentIndex + step;
+    const idx = channel.repeat === 'all' ? rawIdx % queue.length : rawIdx;
+    const id = queue[idx];
+    if (!id || seen.has(id) || isSpotifyTrack(id)) continue;
+    seen.add(id);
+    results.push(id);
+  }
+  return results;
 }
 
-export function createPlayer({ send, toast, getBlob, now } = {}) {
+export function createPlayer({ send, toast, getBlob, prefetch, now } = {}) {
   const clock = typeof now === 'function' ? now : () => Date.now();
   const notify = (message, kind = 'error') => {
     if (typeof toast === 'function') toast(message, kind);
@@ -103,6 +112,7 @@ export function createPlayer({ send, toast, getBlob, now } = {}) {
   let activeTrackId = null;
   let activeUpdatedMs = 0;
   let activePlaying = false;
+  let activeWaiting = false;
   let activeDurationMs = 0;
 
   let audio = null;
@@ -111,9 +121,10 @@ export function createPlayer({ send, toast, getBlob, now } = {}) {
   let pendingAudioSeekSec = null;
 
   let lastEndedKey = null;
+  const sentReadyKeys = new Set();
   const sentUnavailableKeys = new Set();
   let lastErrorKey = null;
-  let prefetchedTrackId = null;
+  let prefetchedIds = new Set();
 
   function effectiveVolume() {
     return clamp01(userVolume * duckFactor);
@@ -157,8 +168,29 @@ export function createPlayer({ send, toast, getBlob, now } = {}) {
     }
   }
 
+  function emitReady() {
+    if (!activeWaiting || !activeChannelId || !activeTrackId) return;
+    const key = `${activeChannelId}:${activeTrackId}:${activeUpdatedMs}`;
+    if (sentReadyKeys.has(key)) return;
+    sentReadyKeys.add(key);
+    if (typeof send !== 'function') return;
+    try {
+      const result = send({
+        op: 'ready',
+        channel: activeChannelId,
+        id: activeTrackId,
+        updated_ms: activeUpdatedMs,
+      });
+      if (result && typeof result.catch === 'function') {
+        result.catch(() => {});
+      }
+    } catch {
+      // Gönderim hatası oynatıcıyı kilitlemesin.
+    }
+  }
+
   function emitUnavailable() {
-    if (!activePlaying || !activeChannelId || !activeTrackId) return;
+    if ((!activePlaying && !activeWaiting) || !activeChannelId || !activeTrackId) return;
     const key = `${activeChannelId}:${activeTrackId}:${activeUpdatedMs}`;
     if (sentUnavailableKeys.has(key)) return;
     sentUnavailableKeys.add(key);
@@ -258,11 +290,13 @@ export function createPlayer({ send, toast, getBlob, now } = {}) {
     activeTrackId = null;
     activeUpdatedMs = 0;
     activePlaying = false;
+    activeWaiting = false;
     activeDurationMs = 0;
     lastEndedKey = null;
+    sentReadyKeys.clear();
     sentUnavailableKeys.clear();
     lastErrorKey = null;
-    prefetchedTrackId = null;
+    prefetchedIds.clear();
   }
 
   function playAudioElement(el, token) {
@@ -361,6 +395,7 @@ export function createPlayer({ send, toast, getBlob, now } = {}) {
           }
         }
         audioLoaded = true;
+        emitReady();
         if (activePlaying) {
           playAudioElement(el, token);
         } else {
@@ -376,17 +411,21 @@ export function createPlayer({ send, toast, getBlob, now } = {}) {
   }
 
   function prefetchNext(channel, index, currentTrackId) {
-    if (typeof getBlob !== 'function') return;
-    const nextId = getNextTrackId(channel, index, currentTrackId);
-    if (!nextId || nextId === prefetchedTrackId) return;
-    prefetchedTrackId = nextId;
-    try {
-      Promise.resolve(getBlob(nextId)).catch(() => {
+    const fn = typeof prefetch === 'function' ? prefetch : getBlob;
+    if (typeof fn !== 'function') return;
+    const nextIds = getUpcomingTrackIds(channel, index, currentTrackId);
+    const currentSet = new Set(nextIds);
+    for (const id of nextIds) {
+      if (prefetchedIds.has(id)) continue;
+      try {
+        Promise.resolve(fn(id)).catch(() => {
+          // Önceden yükleme hatası sessizce yoksayılır.
+        });
+      } catch {
         // Önceden yükleme hatası sessizce yoksayılır.
-      });
-    } catch {
-      // Önceden yükleme hatası sessizce yoksayılır.
+      }
     }
+    prefetchedIds = currentSet;
   }
 
   function update(room, me) {
@@ -414,25 +453,31 @@ export function createPlayer({ send, toast, getBlob, now } = {}) {
     }
 
     const track = findTrackMeta(room, trackId);
-    const playing = Boolean(channel.playing);
+    const waiting = Boolean(channel.waiting);
+    const playing = Boolean(channel.playing) && !waiting;
     const updatedMs = Number.isFinite(Number(channel.updated_ms))
       ? Number(channel.updated_ms)
       : clock();
     const targetSec = computeTargetMs(channel, track, clock()) / 1000;
 
+    const waitEnded = activeWaiting && !waiting && playing &&
+      activeChannelId === channel.id && activeTrackId === trackId;
+    const retryAfterFail = mode === 'failed' && (waiting || playing) &&
+      updatedMs !== activeUpdatedMs && !waitEnded;
     const trackChanged = activeChannelId !== channel.id || activeTrackId !== trackId ||
-      (mode === 'failed' && playing && updatedMs !== activeUpdatedMs);
+      retryAfterFail;
     activeChannelId = channel.id;
     activeTrackId = trackId;
     activeUpdatedMs = updatedMs;
     activePlaying = playing;
+    activeWaiting = waiting;
     activeDurationMs = Math.max(0, Number(track?.duration_ms) || 0);
 
     if (trackChanged) {
       loadToken += 1;
       lastErrorKey = null;
       lastEndedKey = null;
-      prefetchedTrackId = null;
+      prefetchedIds.clear();
       const token = loadToken;
 
       if (isSpotifyTrack(trackId)) {
@@ -452,6 +497,9 @@ export function createPlayer({ send, toast, getBlob, now } = {}) {
 
     // Aynı parça: senkronizasyon ve oynat/duraklat durumunu güncelle.
     if (mode === 'audio' && audio && audioLoaded) {
+      if (waiting) {
+        emitReady();
+      }
       seekAudio(audio, targetSec);
       if (playing && audio.paused) {
         playAudioElement(audio, loadToken);

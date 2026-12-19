@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { setupMusic } from './music.js';
 import { createLibrary } from './music-library.js';
 import { createPlayer } from './music-player.js';
+import { createPreparer } from './music-prepare.js';
 import { WheelRenderer } from './wheel.js';
 
 const isAudio = id => /^[a-f0-9]{64}$/.test(id);
@@ -81,6 +82,30 @@ async function importAudio(input) {
 
 export function musicSession(toast) {
   let room, me, offset = 0, epoch = 0, reconnectChannel;
+  let toolsReady = false, toolsPending = false;
+  const preparer = createPreparer({
+    run: (id, early) => invoke('prepare_audio', { id, early }),
+  });
+  const prefetch = id => {
+    if (isVideo(id)) {
+      preparer.request(id, false);
+      return;
+    }
+    return getBlob(id);
+  };
+  const ensureTools = () => {
+    if (toolsReady || toolsPending) return;
+    toolsPending = true;
+    invoke('prepare_tools').then(
+      () => {
+        toolsReady = true;
+        toolsPending = false;
+      },
+      () => {
+        toolsPending = false;
+      }
+    );
+  };
   const joined = () => room?.music?.channels.find(c => c.members.includes(me));
   const available = () => room?.host_id === me || room?.music?.djs.includes(me) || room?.music?.open_controls;
   const send = async action => {
@@ -93,24 +118,33 @@ export function musicSession(toast) {
         if (isAudio(id)) await invoke('share_audio', { id, room: room.room_id, restore: false });
         action = { ...action, track: { ...action.track, added_by: me } };
       }
-      // Download before starting, so the person who presses play hears the beginning.
+      // Download before starting on old hosts without coordinated waiting.
+      const target = action.channel ? room.music.channels.find(c => c.id === action.channel) : null;
       const video = action.op === 'enqueue' ? action.id : action.op === 'add' ? action.track.id : '';
-      if (action.mode === 'play' && isVideo(video)) {
+      if (action.mode === 'play' && isVideo(video) && typeof target?.waiting !== 'boolean') {
         const slow = setTimeout(() => toast('Parça indiriliyor, hazır olunca çalacak.'), 600);
         await getBlob(video).finally(() => clearTimeout(slow));
       }
       if (current !== epoch) throw new Error('Oda değişti.');
       await invoke('send_action', { action: { type: 'music', action } });
     } catch (error) {
-      if (!['ended', 'unavailable', 'describe'].includes(action.op)) toast(String(error?.message || error), true);
+      if (!['ended', 'unavailable', 'describe', 'ready', 'prepare'].includes(action.op)) toast(String(error?.message || error), true);
       throw error;
+    }
+  };
+  const prepare = (id, full = false) => {
+    if (!isVideo(id)) return;
+    preparer.request(id, !full);
+    const channel = joined();
+    if (channel && Array.isArray(channel.preparing)) {
+      send({ op: 'prepare', channel: channel.id, id, full: Boolean(full) }).catch(() => {});
     }
   };
   const player = createPlayer({ send, toast, getBlob: id => getBlob(id).then(blob => {
     if (isVideo(id)) describe(id);
     return blob;
-  }), now: () => Date.now() + offset });
-  const library = createLibrary({ send, toast, importAudio, cache, lookup, wheel: tracks => spin(tracks) });
+  }), prefetch, now: () => Date.now() + offset });
+  const library = createLibrary({ send, toast, importAudio, cache, lookup, prepare, wheel: tracks => spin(tracks) });
   const artwork = async (element, track) => {
     const id = track?.id;
     if (isVideo(id)) {
@@ -210,15 +244,18 @@ export function musicSession(toast) {
     epoch++;
     offset = 0;
     room = me = reconnectChannel = null;
+    preparer.reset();
     ui.reset();
   }
 
   function update(next, id) {
     if (!id || !next?.music) return;
+    const roomChanged = Boolean(room && next.room_id !== room.room_id);
     const changed = next.room_id !== room?.room_id || next.host_id !== room?.host_id || me !== id;
     const previous = joined();
     room = next;
     me = id;
+    if (roomChanged) preparer.reset();
     if (changed) {
       epoch++;
       offset = 0;
@@ -241,6 +278,14 @@ export function musicSession(toast) {
       }
     }
     const channel = joined();
+    if (channel && !previous) ensureTools();
+    if (Array.isArray(channel?.preparing)) {
+      for (const entry of channel.preparing) {
+        // Only new entries, so a failed download is not repeated on every room update.
+        const known = previous?.id === channel.id && previous.preparing?.some(p => p.id === entry.id && p.full === entry.full);
+        if (!known && isVideo(entry.id)) preparer.request(entry.id, !entry.full);
+      }
+    }
     draw.disabled = !channel || !available();
     if (channel?.picker && channel.picker !== previous?.picker) {
       const user = room.users.find(u => u.id === channel.picker);

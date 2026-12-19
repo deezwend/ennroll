@@ -140,10 +140,12 @@ function makeRoom({
   queue = ['t1'],
   index = 0,
   playing = true,
+  waiting = false,
   position_ms = 0,
   updated_ms = 1000,
   repeat = 'off',
   shuffle = false,
+  next = '',
   library = [{ id: 't1', title: 'Track 1', artist: 'Artist', duration_ms: 120000, added_by: 'me' }],
 } = {}) {
   return {
@@ -156,10 +158,12 @@ function makeRoom({
           queue,
           index,
           playing,
+          waiting,
           position_ms,
           updated_ms,
           repeat,
           shuffle,
+          next,
           votes: {},
         },
       ],
@@ -662,4 +666,257 @@ test('shows Turkish autoplay toast on NotAllowedError without sending unavailabl
   assert.match(toasts[0], /engellendi/);
   assert.equal(player.status(), 'ready');
   assert.deepEqual(sent, []);
+});
+
+test('loads while waiting, sends ready once only after load, and starts at channel time when playing', async t => {
+  const env = setupEnv(t);
+  let clock = 1000;
+  const resolvers = new Map();
+  const sent = [];
+  const player = createPlayer({
+    send: async msg => {
+      sent.push(msg);
+      throw new Error('ready send failed');
+    },
+    toast: () => {},
+    getBlob: id =>
+      new Promise(resolve => {
+        resolvers.set(id, resolve);
+      }),
+    now: () => clock,
+  });
+
+  const waitRoom = makeRoom({
+    channelId: 'ch-wait',
+    queue: ['yt:waitTrack1'],
+    playing: false,
+    waiting: true,
+    position_ms: 0,
+    updated_ms: 1000,
+  });
+  player.update(waitRoom, 'me');
+  await flushMicrotasks();
+
+  // Not loaded yet -> ready must not be sent.
+  assert.equal(player.status(), 'loading');
+  assert.deepEqual(sent, []);
+
+  // Load completes while waiting -> audio stays paused and ready is sent once.
+  resolvers.get('yt:waitTrack1')({ id: 'yt:waitTrack1' });
+  await flushMicrotasks();
+  player.update(waitRoom, 'me');
+  await flushMicrotasks();
+
+  assert.equal(player.status(), 'ready');
+  assert.equal(env.audioElements[0].paused, true);
+  assert.deepEqual(sent, [
+    { op: 'ready', channel: 'ch-wait', id: 'yt:waitTrack1', updated_ms: 1000 },
+  ]);
+
+  // Wait ends and playback starts 2s after updated_ms -> seeks to current channel time and plays.
+  clock = 7000;
+  player.update(
+    makeRoom({
+      channelId: 'ch-wait',
+      queue: ['yt:waitTrack1'],
+      playing: true,
+      waiting: false,
+      position_ms: 0,
+      updated_ms: 5000,
+    }),
+    'me'
+  );
+  await flushMicrotasks();
+  assert.equal(env.audioElements[0].currentTime, 2);
+  assert.equal(env.audioElements[0].paused, false);
+  assert.equal(sent.length, 1);
+
+  // New wait begins for the already loaded track -> sends ready once for new updated_ms.
+  player.update(
+    makeRoom({
+      channelId: 'ch-wait',
+      queue: ['yt:waitTrack1'],
+      playing: false,
+      waiting: true,
+      position_ms: 0,
+      updated_ms: 9000,
+    }),
+    'me'
+  );
+  player.update(
+    makeRoom({
+      channelId: 'ch-wait',
+      queue: ['yt:waitTrack1'],
+      playing: false,
+      waiting: true,
+      position_ms: 0,
+      updated_ms: 9000,
+    }),
+    'me'
+  );
+  await flushMicrotasks();
+  assert.deepEqual(sent, [
+    { op: 'ready', channel: 'ch-wait', id: 'yt:waitTrack1', updated_ms: 1000 },
+    { op: 'ready', channel: 'ch-wait', id: 'yt:waitTrack1', updated_ms: 9000 },
+  ]);
+});
+
+test('sends unavailable while waiting, does not retry on wait to playing, retries on later change', async t => {
+  setupEnv(t);
+  let attempts = 0;
+  const sent = [];
+  const toasts = [];
+  const player = createPlayer({
+    send: async msg => sent.push(msg),
+    toast: msg => toasts.push(msg),
+    getBlob: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('İndirilemedi.');
+      return { id: 'yt:failWait01' };
+    },
+    now: () => 1000,
+  });
+
+  // Fails during wait -> sends unavailable.
+  player.update(
+    makeRoom({
+      channelId: 'ch-w',
+      queue: ['yt:failWait01'],
+      playing: false,
+      waiting: true,
+      updated_ms: 1000,
+    }),
+    'me'
+  );
+  await flushMicrotasks();
+  assert.equal(player.status(), 'failed');
+  assert.equal(attempts, 1);
+  assert.deepEqual(toasts, ['İndirilemedi.']);
+  assert.deepEqual(sent, [
+    { op: 'unavailable', channel: 'ch-w', id: 'yt:failWait01', updated_ms: 1000 },
+  ]);
+
+  // Wait ends -> playing=true with a new updated_ms: must NOT reload or resend unavailable.
+  player.update(
+    makeRoom({
+      channelId: 'ch-w',
+      queue: ['yt:failWait01'],
+      playing: true,
+      waiting: false,
+      updated_ms: 5000,
+    }),
+    'me'
+  );
+  await flushMicrotasks();
+  assert.equal(player.status(), 'failed');
+  assert.equal(attempts, 1);
+  assert.equal(sent.length, 1);
+
+  // Later updated_ms change (seek/replay/new wait) retries and succeeds.
+  player.update(
+    makeRoom({
+      channelId: 'ch-w',
+      queue: ['yt:failWait01'],
+      playing: true,
+      waiting: false,
+      updated_ms: 9000,
+    }),
+    'me'
+  );
+  await flushMicrotasks();
+  assert.equal(attempts, 2);
+  assert.equal(player.status(), 'ready');
+});
+
+test('prefetches next 3 distinct playable tracks, wraps on repeat all, uses shuffle next, and reacts to queue changes', async t => {
+  setupEnv(t);
+  const loaded = [];
+  const prefetched = [];
+  const player = createPlayer({
+    send: async () => {},
+    toast: () => {},
+    getBlob: async id => {
+      loaded.push(id);
+      return { id };
+    },
+    prefetch: async id => {
+      prefetched.push(id);
+    },
+    now: () => 1000,
+  });
+
+  // Next 3 distinct playable tracks, skipping current track and spotify.
+  player.update(
+    makeRoom({
+      queue: ['t1', 'sp:skip', 't2', 't1', 't2', 't3', 't4', 't5'],
+      index: 0,
+      repeat: 'off',
+    }),
+    'me'
+  );
+  await flushMicrotasks();
+  assert.deepEqual(loaded, ['t1']);
+  assert.deepEqual(prefetched, ['t2', 't3', 't4']);
+
+  // Same track still playing, queue changes -> fetches newly entering track once.
+  player.update(
+    makeRoom({
+      queue: ['t1', 't2', 't3', 't5'],
+      index: 0,
+      repeat: 'off',
+    }),
+    'me'
+  );
+  await flushMicrotasks();
+  assert.deepEqual(prefetched, ['t2', 't3', 't4', 't5']);
+
+  // repeat: 'all' wraps around the queue.
+  prefetched.length = 0;
+  player.update(
+    makeRoom({
+      queue: ['a', 'b', 'c', 'd', 'e'],
+      index: 3,
+      repeat: 'all',
+    }),
+    'me'
+  );
+  await flushMicrotasks();
+  assert.deepEqual(prefetched, ['e', 'a', 'b']);
+
+  // shuffle uses only channel.next when set and playable.
+  prefetched.length = 0;
+  player.update(
+    makeRoom({
+      queue: ['s1', 's2', 's3'],
+      index: 0,
+      shuffle: true,
+      next: 's3',
+    }),
+    'me'
+  );
+  await flushMicrotasks();
+  assert.deepEqual(prefetched, ['s3']);
+
+  // shuffle with empty next or spotify next prefetches nothing.
+  prefetched.length = 0;
+  player.update(
+    makeRoom({
+      queue: ['s1', 's2', 's3'],
+      index: 0,
+      shuffle: true,
+      next: '',
+    }),
+    'me'
+  );
+  player.update(
+    makeRoom({
+      queue: ['s1', 's2', 's3'],
+      index: 0,
+      shuffle: true,
+      next: 'sp:123',
+    }),
+    'me'
+  );
+  await flushMicrotasks();
+  assert.deepEqual(prefetched, []);
 });

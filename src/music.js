@@ -403,7 +403,7 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
   const compactPlayBtn = iconBtn('play', 'Oynat / Duraklat', 'is-active', () => {
     const ch = activeUserChannel();
     if (!ch) return;
-    dispatch({ op: ch.playing ? 'pause' : 'play', channel: ch.id });
+    dispatch({ op: isActive(ch) ? 'pause' : 'play', channel: ch.id });
   }, 15);
   const compactNextBtn = iconBtn('next', 'Sonraki parça', 'sm', () => {
     const ch = activeUserChannel();
@@ -525,7 +525,7 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
   const dlgPlayBtn = iconBtn('play', 'Oynat / Duraklat', 'lg is-active', () => {
     const ch = viewedChannel();
     if (!ch) return;
-    dispatch({ op: ch.playing ? 'pause' : 'play', channel: ch.id });
+    dispatch({ op: isActive(ch) ? 'pause' : 'play', channel: ch.id });
   }, 18);
   const dlgNextBtn = iconBtn('next', 'Sonraki parça', '', () => {
     const ch = viewedChannel();
@@ -688,6 +688,22 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
     return tid ? trackMap.get(tid) || { id: tid, title: tid, artist: '', duration_ms: 0 } : null;
   }
 
+  function isActive(ch) {
+    return Boolean(ch && (ch.playing || ch.waiting));
+  }
+
+  function readyCounts(ch) {
+    const ready = Array.isArray(ch?.ready) ? ch.ready.length : 0;
+    const members = Array.isArray(ch?.members) ? ch.members.length : 0;
+    const unavailable = Array.isArray(ch?.unavailable) ? ch.unavailable.length : 0;
+    return { ready, total: Math.max(0, members - unavailable) };
+  }
+
+  function waitingStatus(ch) {
+    const { ready, total } = readyCounts(ch);
+    return `Hazırlanıyor · ${ready}/${total} kişi hazır`;
+  }
+
   function playerStatus() {
     return typeof player?.status === 'function' ? player.status() : 'idle';
   }
@@ -695,10 +711,17 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
   function statusNote(ch, track) {
     if (!ch || !track) return '';
     const joined = activeUserChannel();
-    if (!joined || joined.id !== ch.id) return '';
-    const text = progressText.get(track.id);
-    if (text) return text;
-    const st = playerStatus();
+    const isJoined = Boolean(joined && joined.id === ch.id);
+    const ownText = isJoined ? (progressText.get(track.id) || '') : '';
+    const st = isJoined ? playerStatus() : 'idle';
+    if (ch.waiting) {
+      const wait = waitingStatus(ch);
+      if (ownText) return `${ownText} · ${wait}`;
+      if (st === 'failed') return `Parça açılamadı · ${wait}`;
+      return wait;
+    }
+    if (!isJoined) return '';
+    if (ownText) return ownText;
     if (st === 'loading') return 'Hazırlanıyor…';
     if (st === 'failed') return 'Parça açılamadı';
     return '';
@@ -741,6 +764,7 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
 
   function computePositionMs(ch, track) {
     if (!ch) return 0;
+    if (ch.waiting) return Math.max(0, Number(ch.position_ms) || 0);
     if (state.pendingSeekMs !== null && Date.now() < state.seekingUntil) {
       return state.pendingSeekMs;
     }
@@ -874,7 +898,8 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
       item.append(row);
 
       if (track) {
-        item.append(el('div', 'music-ch-now', `${ch.playing ? '▶ ' : ''}${track.title}`));
+        const prefix = ch.waiting ? 'Hazırlanıyor · ' : (ch.playing ? '▶ ' : '');
+        item.append(el('div', 'music-ch-now', `${prefix}${track.title}`));
       }
 
       if (members.length) {
@@ -910,8 +935,8 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
     compactTitle.textContent = track ? track.title : 'Sıra boş';
     compactSub.textContent = compactSubText(ch, track);
 
-    compactPlayBtn.replaceChildren(makeSvg(ch.playing ? 'pause' : 'play', 15));
-    compactPlayBtn.dataset.tip = ch.playing ? 'Duraklat' : 'Oynat';
+    compactPlayBtn.replaceChildren(makeSvg(isActive(ch) ? 'pause' : 'play', 15));
+    compactPlayBtn.dataset.tip = isActive(ch) ? 'Duraklat' : 'Oynat';
     compactPlayBtn.disabled = !allowed || !track;
     compactPrevBtn.disabled = !allowed || !ch.queue?.length;
     compactNextBtn.disabled = !allowed || !ch.queue?.length;
@@ -1141,7 +1166,9 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
     modalTitle.textContent = ch ? ch.name : 'Müzik Kanalları';
     modalChips.replaceChildren();
     if (ch) {
-      modalChips.append(el('span', `music-chip${ch.playing ? ' is-accent' : ''}`, ch.playing ? 'Çalıyor' : 'Duraklatıldı'));
+      const statusLabel = ch.waiting ? 'Hazırlanıyor' : (ch.playing ? 'Çalıyor' : 'Duraklatıldı');
+      const statusCls = `music-chip${ch.playing ? ' is-accent' : (ch.waiting ? ' is-gold' : '')}`;
+      modalChips.append(el('span', statusCls, statusLabel));
       modalChips.append(el('span', 'music-chip', `${(ch.members || []).length} dinleyici`));
     }
     if (ch?.picker) modalChips.append(el('span', 'music-chip is-gold', 'Sıra ' + (userMap.get(ch.picker)?.name || 'dinleyici') + ' adlı üyede'));
@@ -1184,8 +1211,8 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
     dlgRepeatBtn.dataset.tip = repeatLabel(rep);
     dlgRepeatBtn.disabled = !allowed || !ch;
 
-    dlgPlayBtn.replaceChildren(makeSvg(ch?.playing ? 'pause' : 'play', 18));
-    dlgPlayBtn.dataset.tip = ch?.playing ? 'Duraklat' : 'Oynat';
+    dlgPlayBtn.replaceChildren(makeSvg(isActive(ch) ? 'pause' : 'play', 18));
+    dlgPlayBtn.dataset.tip = isActive(ch) ? 'Duraklat' : 'Oynat';
     dlgPlayBtn.disabled = !allowed || !track;
     dlgPrevBtn.disabled = !allowed || !ch?.queue?.length;
     dlgNextBtn.disabled = !allowed || !ch?.queue?.length;

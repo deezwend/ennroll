@@ -69,28 +69,80 @@ pub async fn audio(app: &AppHandle, track: &str, host: bool) -> Result<Vec<u8>, 
     if let Some(data) = cached(&video).await {
         return Ok(data);
     }
-    let lock = ACTIVE
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|e| e.to_string())?
-        .entry(video.clone())
-        .or_default()
-        .clone();
+    let lock = lock_for(&video)?;
     let result = {
         let _single = lock.lock().await;
         match cached(&video).await {
             Some(data) => Ok(data),
-            None => fetch(app, track, &video, host).await,
+            None => fetch(app, track, &video, host, false)
+                .await
+                .and_then(|opt| opt.ok_or_else(|| Failure::TooLarge.message().to_string())),
         }
     };
+    release_lock(&video, lock);
+    progress(app, track, "done", 0);
+    result
+}
+
+/// Ensures a video is in the local cache without returning its bytes.
+/// Returns `false` when `early` skips a video longer than 15 minutes.
+pub async fn prepare(
+    app: &AppHandle,
+    track: &str,
+    host: bool,
+    early: bool,
+) -> Result<bool, String> {
+    let video = video_id(track)
+        .ok_or("Geçersiz YouTube kimliği.")?
+        .to_string();
+    if is_cached(&video).await {
+        return Ok(true);
+    }
+    let lock = lock_for(&video)?;
+    let result = {
+        let _single = lock.lock().await;
+        if is_cached(&video).await {
+            Ok(true)
+        } else {
+            fetch(app, track, &video, host, early)
+                .await
+                .map(|opt| opt.is_some())
+        }
+    };
+    release_lock(&video, lock);
+    progress(app, track, "done", 0);
+    result
+}
+
+/// Installs or updates yt-dlp and Deno ahead of playback.
+pub async fn prepare_tools(app: &AppHandle) -> Result<(), String> {
+    tools(app, "", false).await.map(|_| ())
+}
+
+fn lock_for(video: &str) -> Result<Arc<Mutex<()>>, String> {
+    Ok(ACTIVE
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|e| e.to_string())?
+        .entry(video.to_string())
+        .or_default()
+        .clone())
+}
+
+fn release_lock(video: &str, lock: Arc<Mutex<()>>) {
     if let Ok(mut active) = ACTIVE.get_or_init(Default::default).lock() {
         // The map and this call hold the last two references.
         if Arc::strong_count(&lock) <= 2 {
-            active.remove(&video);
+            active.remove(video);
         }
     }
-    progress(app, track, "done", 0);
-    result
+}
+
+async fn is_cached(video: &str) -> bool {
+    let video = video.to_string();
+    tokio::task::spawn_blocking(move || media::has_youtube(&video))
+        .await
+        .unwrap_or(false)
 }
 
 async fn cached(video: &str) -> Option<Vec<u8>> {
@@ -107,26 +159,52 @@ fn progress(app: &AppHandle, track: &str, phase: &str, percent: u64) {
     );
 }
 
-async fn fetch(app: &AppHandle, track: &str, video: &str, host: bool) -> Result<Vec<u8>, String> {
+async fn fetch(
+    app: &AppHandle,
+    track: &str,
+    video: &str,
+    host: bool,
+    early: bool,
+) -> Result<Option<Vec<u8>>, String> {
     let _slot = SLOTS.acquire().await.map_err(|e| e.to_string())?;
     let mut tools = tools(app, track, false).await?;
-    let mut result = run(app, track, video, &tools).await;
+    let mut result = run(app, track, video, &tools, early).await;
     if matches!(result, Err(Failure::Extractor)) {
         // YouTube changes often break old extractors, so retry once if a newer one exists.
         let newer = self::tools(app, track, true).await?;
         if newer.ytdlp != tools.ytdlp {
             tools = newer;
-            result = run(app, track, video, &tools).await;
+            result = run(app, track, video, &tools, early).await;
         }
     }
-    let data = result.map_err(|e| e.message().to_string())?;
+    let data = match result {
+        Ok(data) => data,
+        Err(Failure::Skipped) => return Ok(None),
+        Err(e) => return Err(e.message().to_string()),
+    };
     let video = video.to_string();
     tokio::task::spawn_blocking(move || {
         media::put_youtube(&video, &data, host)?;
-        Ok(data)
+        Ok(Some(data))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn match_filter(early: bool) -> &'static str {
+    if early {
+        "!is_live & duration<=900"
+    } else {
+        "!is_live"
+    }
+}
+
+fn missing_output_failure(early: bool) -> Failure {
+    if early {
+        Failure::Skipped
+    } else {
+        Failure::TooLarge
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -138,6 +216,7 @@ enum Failure {
     Live,
     Gone,
     TooLarge,
+    Skipped,
     Network,
     Timeout,
     Extractor,
@@ -155,6 +234,7 @@ impl Failure {
             Self::Live => "Canlı yayınlar çalınamıyor.",
             Self::Gone => "Bu YouTube videosu kaldırılmış veya kullanılamıyor.",
             Self::TooLarge => "Bu videonun sesi 100 MiB sınırını aşıyor.",
+            Self::Skipped => "Bu video ön indirme için çok uzun.",
             Self::Network => "YouTube'a bağlanılamadı. İnternet bağlantını kontrol et.",
             Self::Timeout => "YouTube indirmesi çok uzun sürdü.",
             Self::Extractor => "YouTube sesi alınamadı.",
@@ -212,12 +292,18 @@ fn parse_progress(line: &str) -> Option<u64> {
     (total > 0.0).then(|| (done / total * 100.0).clamp(0.0, 100.0) as u64)
 }
 
-async fn run(app: &AppHandle, track: &str, video: &str, tools: &Tools) -> Result<Vec<u8>, Failure> {
+async fn run(
+    app: &AppHandle,
+    track: &str,
+    video: &str,
+    tools: &Tools,
+    early: bool,
+) -> Result<Vec<u8>, Failure> {
     let dir = tools.dir.join(format!("tmp-{}", uuid::Uuid::new_v4()));
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|_| Failure::Extractor)?;
-    let result = run_in(app, track, video, tools, &dir).await;
+    let result = run_in(app, track, video, tools, &dir, early).await;
     // Windows keeps files busy for a moment after their process ends.
     for _ in 0..20 {
         if tokio::fs::remove_dir_all(&dir).await.is_ok() || !dir.exists() {
@@ -234,6 +320,7 @@ async fn run_in(
     video: &str,
     tools: &Tools,
     dir: &Path,
+    early: bool,
 ) -> Result<Vec<u8>, Failure> {
     progress(app, track, "prepare", 0);
     let mut command = Command::new(&tools.ytdlp);
@@ -250,7 +337,7 @@ async fn run_in(
         .arg(format!("deno:{}", tools.deno.display()))
         .arg("--cache-dir")
         .arg(tools.dir.join("cache"))
-        .args(["--match-filters", "!is_live", "--max-filesize", "100M"])
+        .args(["--match-filters", match_filter(early), "--max-filesize", "100M"])
         // Plain audio files that WebView2 plays as they are, so FFmpeg is not needed.
         .args([
             "-f",
@@ -308,7 +395,7 @@ async fn run_in(
         }
     }
     // Filters end with success and no file.
-    Err(Failure::TooLarge)
+    Err(missing_output_failure(early))
 }
 
 struct Tools {
@@ -647,6 +734,14 @@ mod tests {
         for bad in ["latest", "../../2026", "2026", ""] {
             assert!(!valid_version(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn uses_duration_filter_only_for_early_prepare() {
+        assert_eq!(match_filter(false), "!is_live");
+        assert_eq!(match_filter(true), "!is_live & duration<=900");
+        assert_eq!(missing_output_failure(false), Failure::TooLarge);
+        assert_eq!(missing_output_failure(true), Failure::Skipped);
     }
 
     #[test]

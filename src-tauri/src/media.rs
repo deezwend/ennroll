@@ -88,6 +88,11 @@ pub fn read_youtube(video: &str) -> Option<Vec<u8>> {
     .flatten()
 }
 
+pub fn has_youtube(video: &str) -> bool {
+    with_default_cache(|cache| Ok(cache.lookup_source(&youtube_key(video))?.is_some()))
+        .unwrap_or(false)
+}
+
 pub fn put_youtube(video: &str, data: &[u8], host: bool) -> Result<(), String> {
     with_default_cache(|cache| cache.put_youtube(video, data, quota_for(host)))
 }
