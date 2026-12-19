@@ -1,5 +1,15 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Presence {
+    #[default]
+    Online,
+    Idle,
+    Dnd,
+    Offline,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UserInfo {
     pub id: String,
@@ -12,6 +22,8 @@ pub struct UserInfo {
     pub avatar: String,
     #[serde(default)]
     pub banner: String,
+    #[serde(default)]
+    pub status: Presence,
     #[serde(default)]
     pub peer_ip: String,
 }
@@ -70,6 +82,8 @@ pub struct RoomState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMsg {
+    DirectMessage { to: String, text: String },
+    SetStatus { status: Presence },
     Join {
         user_id: String,
         name: String,
@@ -80,6 +94,8 @@ pub enum ClientMsg {
         avatar: String,
         #[serde(default)]
         banner: String,
+        #[serde(default)]
+        status: Presence,
     },
     UpdateProfile {
         name: String,
@@ -119,6 +135,13 @@ pub enum ClientMsg {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
+    DirectMessage {
+        room_id: String,
+        from: String,
+        to: String,
+        text: String,
+        sent_at: u64,
+    },
     State {
         state: RoomState,
     },
@@ -196,4 +219,23 @@ pub struct PersistedClientSession {
 pub enum PersistedSession {
     Host(PersistedHostSession),
     Client(PersistedClientSession),
+}
+
+#[cfg(test)]
+mod presence_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_join_defaults_online_and_invisible_is_sent_as_offline() {
+        let legacy = r#"{"type":"join","user_id":"a","name":"Ada","color":"red"}"#;
+        assert!(matches!(
+            serde_json::from_str::<ClientMsg>(legacy).unwrap(),
+            ClientMsg::Join { status: Presence::Online, .. }
+        ));
+        let action = ClientMsg::SetStatus { status: Presence::Offline };
+        assert_eq!(
+            serde_json::to_value(action).unwrap(),
+            serde_json::json!({"type":"set_status","status":"offline"})
+        );
+    }
 }

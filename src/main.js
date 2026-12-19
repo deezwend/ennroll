@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { createChat } from './chat.js';
 import { listen } from '@tauri-apps/api/event';
 import { isMuted, playWin, toggleMute } from './audio.js';
 import {
@@ -39,7 +40,8 @@ import {
   isValidPersistedSession,
   MIGRATION_RECONNECT_DELAYS_MS,
 } from './session.js';
-import { createPresenceTracker } from './presence.js';
+import { initStatusMenu } from './status-menu.js';
+import { createPresenceTracker, loadStatus, statusLabel, statusOf } from './presence.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -114,6 +116,7 @@ const els = {
   roomIpText: $('room-ip-text'),
   roomCopyIpBtn: $('room-copy-ip-btn'),
   roomUsers: $('room-users'),
+  roomUserCount: $('room-user-count'),
   leaveRoomBtn: $('leave-room-btn'),
   wheelCanvas: $('wheel-canvas'),
   wheelPointer: $('wheel-pointer'),
@@ -147,7 +150,7 @@ const els = {
   winnerCloseBtn: $('winner-close-btn'),
   appVersion: $('app-version'),
   checkUpdateBtn: $('check-update-btn'),
-  roomUpdateBtn: $('room-update-btn'),
+  settingsVersion: $('settings-version'),
   updateModal: $('update-modal'),
   updateVersionTitle: $('update-version-title'),
   updateSizeChip: $('update-size-chip'),
@@ -158,9 +161,9 @@ const els = {
   updateProgressText: $('update-progress-text'),
   updateInstallBtn: $('update-install-btn'),
   updateCloseBtn: $('update-close-btn'),
-  lobbyThemeBtn: $('lobby-theme-btn'),
-  roomThemeBtn: $('room-theme-btn'),
-  themeModal: $('theme-modal'),
+  lobbySettingsBtn: $('lobby-settings-btn'),
+  roomSettingsBtn: $('room-settings-btn'),
+  settingsModal: $('settings-modal'),
   themeCloseBtn: $('theme-close-btn'),
   themeDoneBtn: $('theme-done-btn'),
   themeResetBtn: $('theme-reset-btn'),
@@ -176,6 +179,7 @@ const els = {
 const initialProfile = loadProfile(localStorage, USER_COLORS[0]);
 
 const appState = {
+  presence: loadStatus(localStorage),
   userName: initialProfile.name,
   userColor: initialProfile.color,
   userBio: initialProfile.bio,
@@ -281,6 +285,7 @@ const migrationReconnectController = createReconnectController({
 const presenceTracker = createPresenceTracker();
 
 function sendNativeNotification(title, body) {
+  if (appState.presence.status === 'dnd') return;
   invoke('show_notification', { title, body }).catch(() => {});
 }
 
@@ -448,8 +453,18 @@ async function handleSaveProfile() {
   showToast('Profil güncellendi');
 }
 
+function renderProfileStatus(user) {
+  const self = user.id === appState.myUserId;
+  const status = self ? appState.presence.status : statusOf(user);
+  const row = $('profile-status');
+  row.dataset.user = user.id;
+  row.dataset.status = status;
+  row.textContent = statusLabel(status, self);
+}
+
 function openProfileViewModal(user) {
   if (!user) return;
+  renderProfileStatus(user);
   applyBannerElement(els.profileViewBanner, {
     banner: user.banner || '',
     color: user.color,
@@ -719,6 +734,7 @@ async function handleCreateRoom() {
       userBio: appState.userBio,
       userAvatar: appState.userAvatar,
       userBanner: appState.userBanner,
+      userStatus: appState.presence.status,
     });
     appState.isHost = true;
     appState.myUserId = payload.user_id || null;
@@ -744,6 +760,7 @@ async function connectClientSession(target, { silent = false } = {}) {
       userBio: appState.userBio,
       userAvatar: appState.userAvatar,
       userBanner: appState.userBanner,
+      userStatus: appState.presence.status,
       userId: target.userId || null,
     });
     appState.isHost = false;
@@ -802,6 +819,7 @@ async function handleJoinRoom() {
 }
 
 function enterRoomView() {
+  if (appState.roomState) renderUsers(appState.roomState.users);
   presenceTracker.reset();
   els.lobbyView.classList.add('hidden');
   els.roomView.classList.remove('hidden');
@@ -810,6 +828,7 @@ function enterRoomView() {
 }
 
 function resetLocalRoomUi() {
+  chat.reset();
   presenceTracker.reset();
   appState.roomState = null;
   appState.myUserId = null;
@@ -976,7 +995,7 @@ async function tryRestoreSession() {
     if (!isValidPersistedSession(saved)) return;
 
     if (saved.role === 'host') {
-      const payload = await invoke('restore_host_session');
+      const payload = await invoke('restore_host_session', { userStatus: appState.presence.status });
       if (!payload) return;
       appState.isHost = true;
       appState.myUserId = payload.user_id || null;
@@ -1015,6 +1034,7 @@ async function sendAction(action) {
 }
 
 function applyRoomState(state) {
+  if (appState.roomState && state.room_id !== appState.roomState.room_id) chat.reset();
   const presenceEvents = presenceTracker.update(state.users, appState.myUserId);
   for (const event of presenceEvents) {
     sendNativeNotification(event.title, event.body);
@@ -1062,13 +1082,34 @@ function applyRoomState(state) {
   renderHistory(state.history);
 }
 
+const chat = createChat({
+  state: appState,
+  avatar: applyAvatarElement,
+  profile: openProfileViewModal,
+  refresh: () => renderUsers(appState.roomState?.users || []),
+  send: action => invoke('send_action', { action }),
+  error: err => showToast(String(err), true),
+});
+
 function renderUsers(users) {
+  chat.sync(users);
+  if (!els.profileViewModal.classList.contains('hidden')) {
+    const id = $('profile-status').dataset.user;
+    renderProfileStatus(users.find(u => u.id === id) || { id, status: 'offline' });
+  }
+  els.roomUserCount.textContent = users.length;
   els.roomUsers.innerHTML = '';
   users.forEach((u) => {
     const pill = document.createElement('button');
     pill.type = 'button';
     pill.className = 'user-pill';
-    pill.title = 'Profili görüntüle';
+    pill.title = u.is_host ? `${u.name} (Kurucu)` : u.name;
+    const self = u.id === appState.myUserId;
+    const status = self ? appState.presence.status : statusOf(u);
+    pill.title += ' · ' + statusLabel(status, self);
+    pill.title += self ? ' · Profilim' : ' · Sohbet başlat';
+    pill.setAttribute('aria-label', pill.title);
+    pill.classList.toggle('is-host', u.is_host);
 
     const avatar = document.createElement('span');
     avatar.className = 'user-pill-avatar';
@@ -1079,10 +1120,16 @@ function renderUsers(users) {
     });
 
     const text = document.createElement('span');
-    text.textContent = u.is_host ? `${u.name} (Kurucu)` : u.name;
+    text.className = 'member-name';
+    text.textContent = u.name;
 
-    pill.append(avatar, text);
-    pill.addEventListener('click', () => openProfileViewModal(u));
+    const wrap = document.createElement('span');
+    wrap.className = 'member-avatar';
+    wrap.dataset.status = status;
+    wrap.append(avatar);
+    pill.append(wrap, text);
+    if (!self) chat.decorate(pill, u);
+    pill.addEventListener('click', () => self ? openProfileViewModal(u) : chat.open(u));
     els.roomUsers.appendChild(pill);
   });
 }
@@ -1379,6 +1426,12 @@ function closeWinnerModal() {
 // Event bindings
 els.joinIp.value = appState.lastJoinIp;
 els.joinPort.value = appState.lastJoinPort;
+const setIdle = initStatusMenu(appState.presence, status => {
+  if (!appState.roomState) return;
+  renderUsers(appState.roomState.users);
+  sendAction({ type: 'set_status', status });
+});
+listen('session_idle', event => setIdle(event.payload));
 renderLobbyProfileCard();
 updateMuteButtons();
 
@@ -1393,6 +1446,33 @@ els.lobbyEditProfileBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   openProfileModal();
 });
+const compactRoom = window.matchMedia('(max-width: 1160px)');
+
+function setupPanel(name, label, collapseOnNarrow) {
+  const toggle = $(name + '-toggle');
+  const room = toggle.closest('.room-content');
+  const key = () => 'ennroll_' + name + (compactRoom.matches ? '_compact' : '_wide');
+  function sync() {
+    const saved = localStorage.getItem(key());
+    const collapsed = saved === null ? collapseOnNarrow && compactRoom.matches : saved === 'collapsed';
+    room.classList.toggle(name + '-collapsed', collapsed);
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    toggle.title = label + (collapsed ? ' genişlet' : ' daralt');
+    toggle.setAttribute('aria-label', toggle.title);
+  }
+  function setExpanded(expanded) {
+    localStorage.setItem(key(), expanded ? 'expanded' : 'collapsed');
+    sync();
+  }
+  toggle.addEventListener('click', () => setExpanded(toggle.getAttribute('aria-expanded') !== 'true'));
+  compactRoom.addEventListener('change', sync);
+  sync();
+  return setExpanded;
+}
+
+setupPanel('members', 'Üye listesini', true);
+const setSideExpanded = setupPanel('side', 'Sağ paneli', false);
+
 els.roomProfileBtn.addEventListener('click', () => openProfileModal());
 
 els.profileCloseBtn.addEventListener('click', closeProfileModal);
@@ -1585,7 +1665,10 @@ els.saveListForm.addEventListener('submit', async (e) => {
 });
 
 document.querySelectorAll('.tab-btn').forEach((btn) => {
-  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  btn.addEventListener('click', () => {
+    setSideExpanded(true);
+    switchTab(btn.dataset.tab);
+  });
 });
 
 els.winnerCloseBtn.addEventListener('click', closeWinnerModal);
@@ -1623,6 +1706,8 @@ listen('net_event', (event) => {
 
   if (msg.type === 'state') {
     applyRoomState(msg.state);
+  } else if (msg.type === 'direct_message') {
+    chat.receive(msg);
   } else if (msg.type === 'spin_start') {
     const spin = msg.spin;
     closeWinnerModal();
@@ -1652,23 +1737,14 @@ listen('net_event', (event) => {
 });
 
 function setUpdateButtonsState({ checking = false, hasUpdate = false, latestVersion = '' } = {}) {
-  if (els.checkUpdateBtn) {
-    els.checkUpdateBtn.disabled = checking;
-    els.checkUpdateBtn.classList.toggle('btn-has-update', hasUpdate);
-    els.checkUpdateBtn.textContent = checking
-      ? 'Denetleniyor...'
-      : hasUpdate
-        ? `Güncelleme (v${latestVersion})`
-        : 'Güncelleme Denetle';
-  }
-  if (els.roomUpdateBtn) {
-    els.roomUpdateBtn.disabled = checking;
-    els.roomUpdateBtn.classList.toggle('btn-has-update', hasUpdate);
-    els.roomUpdateBtn.textContent = checking
-      ? '...'
-      : hasUpdate
-        ? `v${latestVersion}`
-        : 'Güncelle';
+  els.checkUpdateBtn.disabled = checking;
+  els.checkUpdateBtn.textContent = checking
+    ? 'Denetleniyor...'
+    : hasUpdate
+      ? `Güncelleme (v${latestVersion})`
+      : 'Güncelleme Denetle';
+  for (const button of [els.checkUpdateBtn, els.lobbySettingsBtn, els.roomSettingsBtn]) {
+    button.classList.toggle('btn-has-update', hasUpdate);
   }
 }
 
@@ -1702,6 +1778,7 @@ async function loadAppVersion() {
     const version = await invoke('get_app_version');
     if (els.appVersion && version) {
       els.appVersion.textContent = `v${version}`;
+      els.settingsVersion.textContent = els.appVersion.textContent;
     }
   } catch {
     // Keep default label
@@ -1786,26 +1863,18 @@ els.checkUpdateBtn.addEventListener('click', () => {
   }
 });
 
-els.roomUpdateBtn.addEventListener('click', () => {
-  if (appState.availableUpdate) {
-    openUpdateModal(appState.availableUpdate);
-  } else {
-    checkForUpdates({ manual: true });
-  }
-});
-
 els.updateInstallBtn.addEventListener('click', handleInstallUpdate);
 els.updateCloseBtn.addEventListener('click', closeUpdateModal);
 els.updateModal.addEventListener('click', (e) => {
   if (e.target === els.updateModal) closeUpdateModal();
 });
 
-els.lobbyThemeBtn.addEventListener('click', openThemeModal);
-els.roomThemeBtn.addEventListener('click', openThemeModal);
-els.themeCloseBtn.addEventListener('click', closeThemeModal);
-els.themeDoneBtn.addEventListener('click', closeThemeModal);
-els.themeModal.addEventListener('click', (e) => {
-  if (e.target === els.themeModal) closeThemeModal();
+els.lobbySettingsBtn.addEventListener('click', openSettingsModal);
+els.roomSettingsBtn.addEventListener('click', openSettingsModal);
+els.themeCloseBtn.addEventListener('click', closeSettingsModal);
+els.themeDoneBtn.addEventListener('click', closeSettingsModal);
+els.settingsModal.addEventListener('click', (e) => {
+  if (e.target === els.settingsModal) closeSettingsModal();
 });
 els.themeFontSelect.addEventListener('change', () => {
   appState.themePrefs = {
@@ -1820,25 +1889,29 @@ els.themeClearOverridesBtn.addEventListener('click', () => {
     overrides: {},
   };
   applyCurrentTheme();
-  renderThemeModal();
+  renderSettingsModal();
   showToast('Hazır tema renklerine dönüldü');
 });
 els.themeResetBtn.addEventListener('click', () => {
   appState.themePrefs = getDefaultThemePrefs();
   applyCurrentTheme();
-  renderThemeModal();
+  renderSettingsModal();
   showToast('Tema varsayılana sıfırlandı');
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
+  if (e.key !== 'Escape' || $('status-menu').matches(':popover-open')) return;
   if (!els.cropModal.classList.contains('hidden')) {
     closeCropModal();
   } else if (!els.profileViewModal.classList.contains('hidden')) {
     closeProfileViewModal();
   } else if (!els.profileModal.classList.contains('hidden')) {
     closeProfileModal();
-  } else if (!els.themeModal.classList.contains('hidden')) {
-    closeThemeModal();
+  } else if (!els.updateModal.classList.contains('hidden')) {
+    closeUpdateModal();
+  } else if (!els.settingsModal.classList.contains('hidden')) {
+    closeSettingsModal();
+  } else {
+    chat.close();
   }
 });
 
@@ -1872,7 +1945,7 @@ function renderSegmentedButtons(container, items, activeId, onSelect) {
   });
 }
 
-function renderThemeModal() {
+function renderSettingsModal() {
   const resolved = applyCurrentTheme({ persist: false });
   const prefs = resolved.prefs;
 
@@ -1906,7 +1979,7 @@ function renderThemeModal() {
           overrides: {},
         };
         applyCurrentTheme();
-        renderThemeModal();
+        renderSettingsModal();
       });
       els.themePresetGrid.appendChild(card);
     });
@@ -1929,19 +2002,19 @@ function renderThemeModal() {
   renderSegmentedButtons(els.themeSizeGroup, FONT_SIZE_PRESETS, prefs.fontSizeId, (id) => {
     appState.themePrefs = { ...appState.themePrefs, fontSizeId: id };
     applyCurrentTheme();
-    renderThemeModal();
+    renderSettingsModal();
   });
 
   renderSegmentedButtons(els.themeRadiusGroup, RADIUS_PRESETS, prefs.radiusId, (id) => {
     appState.themePrefs = { ...appState.themePrefs, radiusId: id };
     applyCurrentTheme();
-    renderThemeModal();
+    renderSettingsModal();
   });
 
   renderSegmentedButtons(els.themeBorderGroup, BORDER_WIDTH_PRESETS, prefs.borderWidthId, (id) => {
     appState.themePrefs = { ...appState.themePrefs, borderWidthId: id };
     applyCurrentTheme();
-    renderThemeModal();
+    renderSettingsModal();
   });
 
   // Custom colors
@@ -1994,13 +2067,14 @@ function renderThemeModal() {
   }
 }
 
-function openThemeModal() {
-  renderThemeModal();
-  els.themeModal.classList.remove('hidden');
+function openSettingsModal() {
+  renderSettingsModal();
+  els.settingsModal.classList.remove('hidden');
+  els.settingsModal.querySelector('.theme-modal-body').scrollTop = 0;
 }
 
-function closeThemeModal() {
-  els.themeModal.classList.add('hidden');
+function closeSettingsModal() {
+  els.settingsModal.classList.add('hidden');
 }
 
 // Initial load

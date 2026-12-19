@@ -79,8 +79,7 @@ pub fn detect_network_ips() -> NetworkInfo {
                     continue;
                 }
                 let octets = v4.octets();
-                let is_radmin = octets[0] == 26
-                    || name.to_lowercase().contains("radmin");
+                let is_radmin = octets[0] == 26 || name.to_lowercase().contains("radmin");
                 let ip_str = v4.to_string();
                 if is_radmin && radmin_ip.is_none() {
                     radmin_ip = Some(ip_str.clone());
@@ -135,7 +134,61 @@ fn bind_reusable_udp(port: u16) -> Result<UdpSocket, std::io::Error> {
     UdpSocket::from_std(std_sock)
 }
 
+type Mailboxes = HashMap<String, mpsc::Sender<ServerMsg>>;
+
+fn register_peer(
+    peers: &mut Mailboxes,
+    host: &str,
+    id: &str,
+    inbox: mpsc::Sender<ServerMsg>,
+) -> bool {
+    if id.trim().is_empty() || id == host || peers.contains_key(id) {
+        return false;
+    }
+    peers.insert(id.to_owned(), inbox);
+    true
+}
+
+// Private traffic never enters the room broadcast or persisted state.
+fn route_message(
+    peers: &Mailboxes,
+    room: &str,
+    host: &str,
+    from: &str,
+    to: String,
+    text: String,
+    emit_local: impl Fn(ServerMsg),
+) -> Result<(), String> {
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > 1000 || from == to {
+        return Err("Geçersiz mesaj veya alıcı.".into());
+    }
+    let deliver = |id: &str, msg: ServerMsg| {
+        if id == host {
+            emit_local(msg);
+            Ok(())
+        } else {
+            peers
+                .get(id)
+                .ok_or("Kullanıcı odadan ayrıldı.")?
+                .try_send(msg)
+                .map_err(|_| "Mesaj iletilemedi. Tekrar deneyin.")
+        }
+    };
+    let msg = ServerMsg::DirectMessage {
+        room_id: room.into(),
+        from: from.into(),
+        to: to.clone(),
+        text: text.into(),
+        sent_at: now_ms(),
+    };
+    deliver(&to, msg.clone())?;
+    deliver(from, msg)?;
+    Ok(())
+}
+
 pub(crate) struct HostRuntime {
+    peers: Arc<Mutex<Mailboxes>>,
     room_id: String,
     host_user_id: String,
     state: Arc<Mutex<RoomState>>,
@@ -283,6 +336,7 @@ impl AppNetState {
         user_bio: String,
         user_avatar: String,
         user_banner: String,
+        user_status: crate::models::Presence,
     ) -> Result<(RoomState, String), String> {
         let host_user_id = Uuid::new_v4().to_string();
         let room_id = Uuid::new_v4().to_string();
@@ -311,6 +365,7 @@ impl AppNetState {
                 bio: sanitize_text(&user_bio, MAX_BIO_CHARS),
                 avatar: sanitize_image_data_url(&user_avatar, MAX_AVATAR_BYTES),
                 banner: sanitize_image_data_url(&user_banner, MAX_BANNER_BYTES),
+                status: user_status,
                 peer_ip: String::new(),
             }],
             options: Vec::new(),
@@ -364,12 +419,15 @@ impl AppNetState {
         let mut tasks = Vec::new();
 
         // Broadcast server task
+        let peers = Arc::new(Mutex::new(Mailboxes::new()));
+        let accept_peers = peers.clone();
         let accept_state = state.clone();
         let accept_tx = tx.clone();
         let accept_app = app.clone();
         let accept_room_id = room_id.clone();
         let accept_host_id = host_user_id.clone();
         tasks.push(tokio::spawn(async move {
+            let mut connections = tokio::task::JoinSet::new();
             while let Ok((stream, peer)) = listener.accept().await {
                 let peer_ip = peer.ip().to_string();
                 let ws_stream = match tokio_tungstenite::accept_async(stream).await {
@@ -383,7 +441,10 @@ impl AppNetState {
                 let conn_room_id = accept_room_id.clone();
                 let conn_host_id = accept_host_id.clone();
 
-                tokio::spawn(async move {
+                let peers = accept_peers.clone();
+                while connections.try_join_next().is_some() {}
+                connections.spawn(async move {
+                    let (mailbox, mut inbox) = mpsc::channel(128);
                     let (mut write, mut read) = ws_stream.split();
                     let mut user_id: Option<String> = None;
 
@@ -402,14 +463,25 @@ impl AppNetState {
                                     Some(Ok(Message::Text(text))) => {
                                         if let Ok(client_msg) = serde_json::from_str::<ClientMsg>(&text) {
                                             if let ClientMsg::Join { user_id: uid, .. } = &client_msg {
+                                                if user_id.is_some() || !register_peer(&mut *peers.lock().await, &conn_host_id, uid, mailbox.clone()) {
+                                                    break;
+                                                }
                                                 user_id = Some(uid.clone());
                                             }
-                                            let actor = user_id.clone().unwrap_or_default();
+                                            let Some(actor) = user_id.as_deref() else { break };
+                                            if let ClientMsg::DirectMessage { to, text } = client_msg {
+                                                let result = route_message(&*peers.lock().await, &conn_room_id, &conn_host_id, actor, to, text,
+                                                    |msg| { let _ = conn_app.emit("net_event", msg); });
+                                                if let Err(message) = result {
+                                                    let _ = mailbox.try_send(ServerMsg::Error { message });
+                                                }
+                                                continue;
+                                            }
                                             apply_action(
                                                 &conn_app,
                                                 &conn_state,
                                                 &conn_tx,
-                                                &actor,
+                                                actor,
                                                 Some(peer_ip.as_str()),
                                                 Some((conn_room_id.as_str(), conn_host_id.as_str())),
                                                 client_msg,
@@ -419,6 +491,13 @@ impl AppNetState {
                                     Some(Ok(Message::Close(_))) | None => break,
                                     Some(Err(_)) => break,
                                     _ => {}
+                                }
+                            }
+                            Some(msg) = inbox.recv() => {
+                                if let Ok(json) = serde_json::to_string(&msg) {
+                                    if write.send(Message::Text(json.into())).await.is_err() {
+                                        break;
+                                    }
                                 }
                             }
                             bcast = conn_rx.recv() => {
@@ -436,6 +515,8 @@ impl AppNetState {
                     }
 
                     if let Some(uid) = user_id {
+                        let mut peers = peers.lock().await;
+                        peers.remove(&uid);
                         let mut st = conn_state.lock().await;
                         st.users.retain(|u| u.id != uid);
                         let snapshot = st.clone();
@@ -557,6 +638,7 @@ impl AppNetState {
 
         let mut session = self.session.lock().await;
         *session = ActiveSession::Host(HostRuntime {
+            peers,
             room_id,
             host_user_id: host_user_id.clone(),
             state,
@@ -577,6 +659,7 @@ impl AppNetState {
         user_bio: String,
         user_avatar: String,
         user_banner: String,
+        user_status: crate::models::Presence,
         existing_user_id: Option<String>,
     ) -> Result<String, String> {
         self.stop_session().await;
@@ -591,7 +674,9 @@ impl AppNetState {
             tokio_tungstenite::connect_async(&url),
         )
         .await
-        .map_err(|_| "Bağlantı zaman aşımına uğradı. Radmin VPN açık ve IP doğru mu?".to_string())?
+        .map_err(|_| {
+            "Bağlantı zaman aşımına uğradı. Radmin VPN açık ve IP doğru mu?".to_string()
+        })?
         .map_err(|e| format!("Odaya bağlanılamadı: {}", e))?;
 
         let (ws_stream, _) = connect_res;
@@ -608,6 +693,7 @@ impl AppNetState {
             bio: sanitize_text(&user_bio, MAX_BIO_CHARS),
             avatar: sanitize_image_data_url(&user_avatar, MAX_AVATAR_BYTES),
             banner: sanitize_image_data_url(&user_banner, MAX_BANNER_BYTES),
+            status: user_status,
         };
         let join_json = serde_json::to_string(&join_msg).map_err(|e| e.to_string())?;
         write
@@ -660,10 +746,7 @@ impl AppNetState {
         }));
 
         let mut session = self.session.lock().await;
-        *session = ActiveSession::Client(ClientRuntime {
-            tx: out_tx,
-            tasks,
-        });
+        *session = ActiveSession::Client(ClientRuntime { tx: out_tx, tasks });
 
         Ok(user_id)
     }
@@ -673,6 +756,19 @@ impl AppNetState {
         match &*session {
             ActiveSession::Host(host) => {
                 let actor = host.host_user_id.clone();
+                if let ClientMsg::DirectMessage { to, text } = msg {
+                    return route_message(
+                        &*host.peers.lock().await,
+                        &host.room_id,
+                        &actor,
+                        &actor,
+                        to,
+                        text,
+                        |msg| {
+                            let _ = app.emit("net_event", msg);
+                        },
+                    );
+                }
                 let room_id = host.room_id.clone();
                 let state = host.state.clone();
                 let tx = host.tx.clone();
@@ -781,11 +877,12 @@ async fn apply_action(
     msg: ClientMsg,
 ) {
     let mut spin_to_spawn: Option<(SpinEvent, bool)> = None;
-    let should_persist = !matches!(&msg, ClientMsg::Join { .. } | ClientMsg::Spin);
+    let should_persist = !matches!(&msg, ClientMsg::Join { .. } | ClientMsg::SetStatus { .. } | ClientMsg::Spin);
 
     {
         let mut st = state.lock().await;
         match msg {
+            ClientMsg::DirectMessage { .. } => return,
             ClientMsg::Join {
                 user_id,
                 name,
@@ -793,6 +890,7 @@ async fn apply_action(
                 bio,
                 avatar,
                 banner,
+                status,
             } => {
                 let clean = sanitize_text(&name, MAX_NAME_CHARS);
                 let clean = if clean.is_empty() {
@@ -810,6 +908,7 @@ async fn apply_action(
                     u.bio = clean_bio;
                     u.avatar = clean_avatar;
                     u.banner = clean_banner;
+                    u.status = status;
                     if !clean_peer_ip.is_empty() {
                         u.peer_ip = clean_peer_ip;
                     }
@@ -822,8 +921,14 @@ async fn apply_action(
                         bio: clean_bio,
                         avatar: clean_avatar,
                         banner: clean_banner,
+                        status,
                         peer_ip: clean_peer_ip,
                     });
+                }
+            }
+            ClientMsg::SetStatus { status } => {
+                if let Some(user) = st.users.iter_mut().find(|u| u.id == actor_id) {
+                    user.status = status;
                 }
             }
             ClientMsg::UpdateProfile {
@@ -1068,6 +1173,32 @@ async fn apply_action(
 mod tests {
     use super::*;
 
+    #[test]
+    fn private_routes_exclude_other_peers_and_reject_duplicate_ids() {
+        let mut peers = Mailboxes::new();
+        let (a, mut alice) = mpsc::channel(8);
+        let (b, mut bob) = mpsc::channel(8);
+        let (c, mut other) = mpsc::channel(8);
+        assert!(register_peer(&mut peers, "h", "a", a));
+        assert!(register_peer(&mut peers, "h", "b", b));
+        assert!(!register_peer(&mut peers, "h", "a", c.clone()));
+        assert!(!register_peer(&mut peers, "h", "h", c.clone()));
+        assert!(register_peer(&mut peers, "h", "c", c));
+        let send = |to: &str, text: &str| {
+            route_message(&peers, "r", "h", "a", to.into(), text.into(), |_| panic!())
+        };
+        for (id, body) in [("b", " "), ("b", &"x".repeat(1001)), ("a", "hi"), ("gone", "hi")] {
+            assert!(send(id, body).is_err());
+        }
+        send("b", " hi ").unwrap();
+        for rx in [&mut alice, &mut bob] {
+            assert!(matches!(rx.try_recv(), Ok(ServerMsg::DirectMessage { from, to, text, .. })
+                if from == "a" && to == "b" && text == "hi"));
+            assert!(rx.try_recv().is_err());
+        }
+        assert!(other.try_recv().is_err());
+    }
+
     fn sample_room_state() -> RoomState {
         RoomState {
             room_id: "room-xyz".to_string(),
@@ -1086,6 +1217,7 @@ mod tests {
                     bio: String::new(),
                     avatar: String::new(),
                     banner: String::new(),
+                    status: Default::default(),
                     peer_ip: "26.0.0.1".to_string(),
                 },
                 UserInfo {
@@ -1096,6 +1228,7 @@ mod tests {
                     bio: "Hazırım".to_string(),
                     avatar: String::new(),
                     banner: String::new(),
+                    status: Default::default(),
                     peer_ip: "26.0.0.2".to_string(),
                 },
                 UserInfo {
@@ -1106,6 +1239,7 @@ mod tests {
                     bio: String::new(),
                     avatar: String::new(),
                     banner: String::new(),
+                    status: Default::default(),
                     peer_ip: "26.0.0.3".to_string(),
                 },
             ],
@@ -1222,7 +1356,7 @@ mod tests {
                             msg = read.next() => {
                                 match msg {
                                     Some(Ok(Message::Text(text))) => {
-                                        if let Ok(ClientMsg::Join { user_id, name, color, bio, avatar, banner }) = serde_json::from_str::<ClientMsg>(&text) {
+                                        if let Ok(ClientMsg::Join { user_id, name, color, bio, avatar, banner, status }) = serde_json::from_str::<ClientMsg>(&text) {
                                             let mut st = conn_state.lock().await;
                                             if !st.users.iter().any(|u| u.id == user_id) {
                                                 st.users.push(UserInfo {
@@ -1233,6 +1367,7 @@ mod tests {
                                                     bio,
                                                     avatar,
                                                     banner,
+                                                    status,
                                                     peer_ip: peer_ip.clone(),
                                                 });
                                             }
@@ -1269,6 +1404,7 @@ mod tests {
             bio: String::new(),
             avatar: String::new(),
             banner: String::new(),
+            status: Default::default(),
         })
         .unwrap();
         b_write.send(Message::Text(join_b.into())).await.unwrap();
@@ -1282,6 +1418,7 @@ mod tests {
             bio: String::new(),
             avatar: String::new(),
             banner: String::new(),
+            status: Default::default(),
         })
         .unwrap();
         c_write.send(Message::Text(join_c.into())).await.unwrap();

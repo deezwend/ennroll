@@ -1,6 +1,6 @@
 [package]
 name = "ennroll"
-version = "1.5.1"
+version = "1.6.0"
 description = "Radmin VPN karar çarkı uygulaması"
 authors = ["Ennroll"]
 edition = "2021"
@@ -26,6 +26,7 @@ sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
 winrt-notification = "0.5"
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }
 
 [profile.release]
 panic = "abort"

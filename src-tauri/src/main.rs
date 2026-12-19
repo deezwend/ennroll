@@ -48,6 +48,7 @@ async fn start_host(
     user_bio: Option<String>,
     user_avatar: Option<String>,
     user_banner: Option<String>,
+    user_status: Option<models::Presence>,
 ) -> Result<HostStartedPayload, String> {
     let p = port.unwrap_or(DEFAULT_WS_PORT);
     let (state, user_id) = net_state
@@ -60,6 +61,7 @@ async fn start_host(
             user_bio.unwrap_or_default(),
             user_avatar.unwrap_or_default(),
             user_banner.unwrap_or_default(),
+            user_status.unwrap_or_default(),
         )
         .await?;
     Ok(HostStartedPayload { state, user_id })
@@ -76,6 +78,7 @@ async fn join_room(
     user_bio: Option<String>,
     user_avatar: Option<String>,
     user_banner: Option<String>,
+    user_status: Option<models::Presence>,
     user_id: Option<String>,
 ) -> Result<JoinPayload, String> {
     let p = port.unwrap_or(DEFAULT_WS_PORT);
@@ -89,6 +92,7 @@ async fn join_room(
             user_bio.unwrap_or_default(),
             user_avatar.unwrap_or_default(),
             user_banner.unwrap_or_default(),
+            user_status.unwrap_or_default(),
             user_id,
         )
         .await?;
@@ -102,12 +106,14 @@ fn get_persisted_session() -> Option<PersistedSession> {
 
 #[tauri::command]
 async fn restore_host_session(
+    user_status: Option<models::Presence>,
     app: AppHandle,
     net_state: State<'_, AppNetState>,
 ) -> Result<Option<HostStartedPayload>, String> {
-    let Some(PersistedSession::Host(saved)) = storage::load_session() else {
+    let Some(PersistedSession::Host(mut saved)) = storage::load_session() else {
         return Ok(None);
     };
+    saved.host_user.status = user_status.unwrap_or_default();
     let (state, user_id) = net_state.restore_host_session(app, saved).await?;
     Ok(Some(HostStartedPayload { state, user_id }))
 }
@@ -207,8 +213,51 @@ async fn download_and_install_update(
     Ok(result)
 }
 
+#[cfg(windows)]
+fn session_idle_ms() -> Option<u32> {
+    use windows_sys::Win32::{
+        System::SystemInformation::GetTickCount,
+        UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+    };
+    let mut input = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // The API writes only the last input tick into this initialized structure.
+    if unsafe { GetLastInputInfo(&mut input) } == 0 {
+        return None;
+    }
+    let now = unsafe { GetTickCount() };
+    Some(now.wrapping_sub(input.dwTime))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_reports_session_idle_time() {
+    assert!(session_idle_ms().is_some());
+}
+
+#[cfg(windows)]
+async fn monitor_activity(app: AppHandle) {
+    let mut previous = false;
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        if let Some(elapsed) = session_idle_ms() {
+            let idle = elapsed >= 5 * 60 * 1000;
+            if idle != previous && app.emit("session_idle", idle).is_ok() {
+                previous = idle;
+            }
+        }
+    }
+}
+
 fn main() {
     tauri::Builder::default()
+        .setup(|_app| {
+            #[cfg(windows)]
+            tauri::async_runtime::spawn(monitor_activity(_app.handle().clone()));
+            Ok(())
+        })
         .manage(AppNetState::new())
         .invoke_handler(tauri::generate_handler![
             get_network_ips,

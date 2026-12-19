@@ -872,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "ennroll"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "chrono",
  "futures-util",
@@ -889,6 +889,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "uuid",
+ "windows-sys 0.61.2",
  "winrt-notification",
 ]
 

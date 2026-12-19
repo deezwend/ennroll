@@ -245,6 +245,7 @@ mod tests {
                 bio: "Oda kurucu".to_string(),
                 avatar: String::new(),
                 banner: String::new(),
+                status: Default::default(),
                 peer_ip: String::new(),
             },
         }
@@ -327,6 +328,7 @@ mod tests {
             bio: String::new(),
             avatar: String::new(),
             banner: String::new(),
+            status: Default::default(),
             peer_ip: "26.10.20.40".to_string(),
         });
         state.is_spinning = true;

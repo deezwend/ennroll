@@ -1,3 +1,31 @@
+export const statuses = {
+  online: ['Çevrim içi'],
+  idle: ['Boşta'],
+  dnd: ['Rahatsız Etmeyin', 'Masaüstü bildirimleri almayacaksın'],
+  offline: ['Görünmez', 'Çevrimdışı görüneceksin'],
+};
+
+export function statusOf(user) {
+  if (user?.online === false) return 'offline';
+  return Object.hasOwn(statuses, user?.status) ? user.status : 'online';
+}
+
+export function statusLabel(status, self = false) {
+  return status === 'offline' && !self ? 'Çevrimdışı' : statuses[status][0];
+}
+
+export function loadStatus(storage, now = Date.now()) {
+  const until = Number(storage.getItem('ennroll_status_until')) || 0;
+  const status = statusOf({ status: storage.getItem('ennroll_status') });
+  if (until && until <= now) return { status: 'online', until: 0 };
+  return { status, until };
+}
+
+// Only the explicit choice is persisted. Automatic idle is temporary.
+export function effectiveStatus(choice, idle) {
+  return choice === 'online' && idle ? 'idle' : choice;
+}
+
 const DEFAULT_USER_NAME = 'Bir katılımcı';
 
 function normalizeName(name) {
@@ -6,7 +34,7 @@ function normalizeName(name) {
 }
 
 function isUserOnline(user) {
-  return user?.online !== false;
+  return statusOf(user) !== 'offline';
 }
 
 export function formatPresenceNotification(event) {

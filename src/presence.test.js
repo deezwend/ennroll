@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPresenceTracker, formatPresenceNotification } from './presence.js';
+import { createPresenceTracker, formatPresenceNotification, effectiveStatus, loadStatus, statusOf, statusLabel } from './presence.js';
 
 test('formatPresenceNotification formats joined, online, and offline messages in Turkish', () => {
   assert.deepEqual(formatPresenceNotification({ type: 'joined', name: 'Ali' }), {
@@ -138,4 +138,36 @@ test('createPresenceTracker reset clears history for next room session', () => {
     'me'
   );
   assert.deepEqual(afterReset, []);
+});
+
+test('invisible users appear offline and do not announce joining or leaving', () => {
+  const tracker = createPresenceTracker();
+  tracker.update([]);
+  const user = { id: 'a', status: 'offline' };
+  assert.equal(statusLabel(statusOf(user)), 'Çevrimdışı');
+  assert.equal(statusLabel(statusOf(user), true), 'Görünmez');
+  assert.deepEqual(tracker.update([user]), []);
+  assert.deepEqual(tracker.update([]), []);
+  user.status = 'idle';
+  assert.equal(tracker.update([user])[0].type, 'online');
+  user.status = 'dnd';
+  assert.deepEqual(tracker.update([user]), []);
+  user.status = 'offline';
+  assert.equal(tracker.update([user])[0].type, 'offline');
+});
+
+test('temporary status expires even while closed, unknown values use online', () => {
+  const storage = { getItem: key => key.endsWith('_until') ? '5000' : 'idle' };
+  assert.equal(loadStatus(storage, 4999).status, 'idle');
+  assert.equal(loadStatus(storage, 5000).status, 'online');
+  assert.equal(statusOf({ status: 'unknown' }), 'online');
+});
+
+test('only online follows system inactivity and resumes on input', () => {
+  assert.equal(effectiveStatus('online', true), 'idle');
+  assert.equal(effectiveStatus('online', false), 'online');
+  for (const choice of ['idle', 'dnd', 'offline']) {
+    assert.equal(effectiveStatus(choice, true), choice);
+    assert.equal(effectiveStatus(choice, false), choice);
+  }
 });
