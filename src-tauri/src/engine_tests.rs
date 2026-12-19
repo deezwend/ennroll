@@ -36,6 +36,7 @@ fn room() -> Room {
         wheel: Vec::new(),
         repeat_relaxed: false,
         undo: None,
+        music: Default::default(),
         decision: None,
     };
     Room::new(state, Vault::default(), NOW)

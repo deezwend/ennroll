@@ -1,7 +1,7 @@
 {
   "name": "ennroll",
   "private": true,
-  "version": "1.8.1",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,7 +11,8 @@
     "check:ui": "node scripts/ui-guard.mjs --check"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.5.0"
+    "@tauri-apps/api": "^2.5.0",
+    "music-metadata": "13.6.2"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.5.0",

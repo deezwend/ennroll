@@ -66,6 +66,7 @@ pub fn room_state_from_host_session(host: &PersistedHostSession) -> RoomState {
     host_user.is_host = true;
     RoomState {
         room_id: host.room_id.clone(),
+        music: host.music.clone(),
         room_name: host.room_name.clone(),
         host_id: host.host_user_id.clone(),
         port: host.port,
@@ -101,6 +102,7 @@ pub fn host_session_from_room_state(
         .clone();
     Some(PersistedHostSession {
         room_id: room_id.to_string(),
+        music: state.music.clone(),
         room_name: state.room_name.clone(),
         host_user_id: host_user_id.to_string(),
         port: state.port,
@@ -245,6 +247,7 @@ mod tests {
             ],
             permissions: Default::default(),
             rules: Default::default(),
+            music: Default::default(),
             decision: None,
             vault: Default::default(),
             history: vec![HistoryEntry {

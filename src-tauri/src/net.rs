@@ -4,6 +4,9 @@ use crate::models::{
     PersistedSession, RoomState, ServerMsg, SpinEvent, UserInfo, Vault,
 };
 use crate::storage;
+use crate::media;
+pub mod transfer;
+use transfer::Remote;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, Protocol, Socket, Type};
@@ -156,6 +159,8 @@ struct Hub {
     app: AppHandle,
     room: Arc<Mutex<Room>>,
     peers: Arc<Mutex<Mailboxes>>,
+    tokens: Arc<Mutex<HashMap<String,String>>>,
+    transfers: Arc<tokio::sync::Semaphore>,
     tx: broadcast::Sender<String>,
     room_id: String,
     host_id: String,
@@ -167,6 +172,17 @@ impl Hub {
         let mut room = self.room.lock().await;
         if room.closed {
             return Ok(());
+        }
+        if let ClientMsg::Music { action } = &msg {
+            if action["op"] == "add" {
+                if let Some(id) = action["track"]["id"].as_str().map(str::trim).filter(|id| media::valid_id(id)) {
+                    if actor == self.host_id {
+                        media::share(&self.room_id,id)?;
+                    } else if !media::shared(&self.room_id,id) {
+                        return Err("Parça henüz odaya yüklenmedi.".into());
+                    }
+                }
+            }
         }
         let out = room.apply(actor, ip, msg, now_ms())?;
         self.publish(&peers, &room, out);
@@ -257,7 +273,11 @@ pub(crate) struct HostRuntime {
     tasks: Vec<JoinHandle<()>>,
 }
 
+type Receipts = Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<Result<(), String>>>>>;
+
 pub(crate) struct ClientRuntime {
+    receipts: Receipts,
+    remote: Arc<Mutex<Option<Remote>>>,
     tx: mpsc::UnboundedSender<Message>,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -449,6 +469,7 @@ impl AppNetState {
             wheel: Vec::new(),
             repeat_relaxed: false,
             undo: None,
+            music: Default::default(),
             decision: None,
         };
 
@@ -473,7 +494,8 @@ impl AppNetState {
         app: AppHandle,
         saved: PersistedHostSession,
     ) -> Result<(RoomState, String), String> {
-        let initial_state = storage::room_state_from_host_session(&saved);
+        let mut initial_state = storage::room_state_from_host_session(&saved);
+        initial_state.music.restore(now_ms());
         self.start_host_with_state(
             app,
             saved.room_id,
@@ -512,24 +534,46 @@ impl AppNetState {
             app: app.clone(),
             room: Arc::new(Mutex::new(room)),
             peers: Arc::new(Mutex::new(Mailboxes::new())),
+            tokens: Default::default(),
+            transfers: Arc::new(tokio::sync::Semaphore::new(4)),
             tx,
             room_id: room_id.clone(),
             host_id: host_user_id.clone(),
         };
+        let timer = hub.clone();
+        tasks.push(tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(125));
+            loop {
+                interval.tick().await;
+                let mut room = timer.room.lock().await;
+                if room.closed { break; }
+                if room.state.music.tick(now_ms()) {
+                    timer.persist(&room);
+                    emit_state(&timer.app,&timer.tx,room.state.clone());
+                }
+            }
+        }));
         let accept_hub = hub.clone();
         tasks.push(tokio::spawn(async move {
             let mut connections = tokio::task::JoinSet::new();
             while let Ok((stream, peer)) = listener.accept().await {
                 let peer_ip = peer.ip().to_string();
-                let ws_stream = match tokio_tungstenite::accept_async(stream).await {
-                    Ok(ws) => ws,
-                    Err(_) => continue,
-                };
                 let hub = accept_hub.clone();
-                let mut conn_rx = hub.tx.subscribe();
-
                 while connections.try_join_next().is_some() {}
                 connections.spawn(async move {
+                    use tokio_tungstenite::tungstenite::handshake::server::{Request,Response};
+                    let mut media_socket = false;
+                    let handshake = tokio_tungstenite::accept_hdr_async(stream, |req:&Request,res:Response| {
+                        media_socket = req.uri().path() == "/media";
+                        Ok(res)
+                    });
+                    let Ok(Ok(ws_stream)) = tokio::time::timeout(Duration::from_secs(6),handshake).await else { return };
+                    if media_socket {
+                        let _ = tokio::time::timeout(Duration::from_secs(90),transfer::serve(&hub,ws_stream)).await;
+                        return;
+                    }
+                    let mut conn_rx = hub.tx.subscribe();
+                    let token = Uuid::new_v4().to_string();
                     let (mailbox, mut inbox) = mpsc::channel(128);
                     let (mut write, mut read) = ws_stream.split();
                     let mut user_id: Option<String> = None;
@@ -560,15 +604,23 @@ impl AppNetState {
                                                     break;
                                                 }
                                                 user_id = Some(uid.clone());
+                                                hub.tokens.lock().await.insert(token.clone(),uid.clone());
+                                                let _ = mailbox.try_send(ServerMsg::MediaSession { token:token.clone(), room:hub.room_id.clone() });
                                             }
                                             let Some(actor) = user_id.as_deref() else { break };
+                                            let request = match &client_msg {
+                                                ClientMsg::Music {action} => action["request"].as_str().filter(|s| s.len() == 36).map(str::to_owned),
+                                                _ => None,
+                                            };
                                             let result = if let ClientMsg::DirectMessage { to, text } = client_msg {
                                                 route_message(&*hub.peers.lock().await, &hub.room_id, &hub.host_id, actor, to, text,
                                                     |msg| { let _ = hub.app.emit("net_event", msg); })
                                             } else {
                                                 hub.act(actor, Some(peer_ip.as_str()), client_msg).await
                                             };
-                                            if let Err(message) = result {
+                                            if let Some(request) = request {
+                                                let _ = mailbox.try_send(ServerMsg::MusicResult {request,error:result.err()});
+                                            } else if let Err(message) = result {
                                                 let _ = mailbox.try_send(ServerMsg::Error { message });
                                             }
                                         }
@@ -604,6 +656,7 @@ impl AppNetState {
                     }
 
                     if let Some(uid) = user_id {
+                        hub.tokens.lock().await.remove(&token);
                         hub.disconnect(&uid, explicit_leave).await;
                     }
                 });
@@ -710,15 +763,13 @@ impl AppNetState {
 
         persist_host_state(&room_id, &host_user_id, &initial_state, &first_vault);
 
+        *self.session.lock().await = ActiveSession::Host(HostRuntime { hub, tasks });
         let _ = app.emit(
             "net_event",
             ServerMsg::State {
                 state: initial_state.clone(),
             },
         );
-
-        let mut session = self.session.lock().await;
-        *session = ActiveSession::Host(HostRuntime { hub, tasks });
 
         Ok((initial_state, host_user_id))
     }
@@ -795,6 +846,10 @@ impl AppNetState {
 
         let mut tasks = Vec::new();
         let read_app = app.clone();
+        let remote = Arc::new(Mutex::new(None));
+        let session_remote = remote.clone();
+        let receipts = Receipts::default();
+        let pending = receipts.clone();
         tasks.push(tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -802,7 +857,15 @@ impl AppNetState {
                         match incoming {
                             Some(Ok(Message::Text(text))) => {
                                 if let Ok(server_msg) = serde_json::from_str::<ServerMsg>(&text) {
-                                    let _ = read_app.emit("net_event", server_msg);
+                                    if let ServerMsg::MediaSession { token, room } = server_msg {
+                                        *session_remote.lock().await = Some(Remote { url:format!("{url}/media"), token,room });
+                                    } else if let ServerMsg::MusicResult { request,error } = server_msg {
+                                        if let Some(reply) = pending.lock().await.remove(&request) {
+                                            let _ = reply.send(error.map_or(Ok(()),Err));
+                                        }
+                                    } else {
+                                        let _ = read_app.emit("net_event", server_msg);
+                                    }
                                 }
                             }
                             Some(Ok(Message::Close(_))) | None => {
@@ -843,7 +906,7 @@ impl AppNetState {
         }));
 
         let mut session = self.session.lock().await;
-        *session = ActiveSession::Client(ClientRuntime { tx: out_tx, tasks });
+        *session = ActiveSession::Client(ClientRuntime { tx: out_tx, tasks, remote, receipts });
 
         Ok(user_id)
     }
@@ -870,6 +933,25 @@ impl AppNetState {
                 hub.act(&hub.host_id, None, msg).await
             }
             ActiveSession::Client(client) => {
+                // The library must only report success after the host accepts a change.
+                if let ClientMsg::Music { mut action } = msg {
+                    let tx = client.tx.clone();
+                    let receipts = client.receipts.clone();
+                    drop(session);
+                    if !action.is_object() { return Err("Geçersiz müzik işlemi.".into()); }
+                    let request = Uuid::new_v4().to_string();
+                    action["request"] = request.clone().into();
+                    let json = serde_json::to_string(&ClientMsg::Music {action}).map_err(|e| e.to_string())?;
+                    let (sender, receiver) = tokio::sync::oneshot::channel();
+                    receipts.lock().await.insert(request.clone(), sender);
+                    if tx.send(Message::Text(json.into())).is_ok() {
+                        if let Ok(Ok(response)) = tokio::time::timeout(Duration::from_secs(8), receiver).await {
+                            return response;
+                        }
+                    }
+                    receipts.lock().await.remove(&request);
+                    return Err("Oda sahibinden müzik onayı alınamadı.".into());
+                }
                 let json = serde_json::to_string(&msg).map_err(|e| e.to_string())?;
                 client
                     .tx
@@ -934,8 +1016,24 @@ pub(crate) fn build_migrated_room_state(
         prev.room_id.clone()
     };
 
+    // Both the initial event and command response must include the new host's
+    // channel membership. A separate join can race the initial state snapshot.
+    let mut music = prev.music.clone();
+    let joined = music.channels.iter().position(|ch| ch.members.iter().any(|id| id == clean_id));
+    let now = now_ms();
+    for channel in &mut music.channels {
+        if channel.playing {
+            channel.position_ms = channel.position_ms
+                .saturating_add(now.saturating_sub(channel.updated_ms)).min(43_200_000);
+        }
+    }
+    music.restore(now);
+    if let Some(index) = joined {
+        music.channels[index].members.push(clean_id.to_owned());
+    }
     Ok(RoomState {
         room_id,
+        music,
         room_name: prev.room_name.clone(),
         host_id: clean_id.to_string(),
         port: prev.port,
@@ -1069,6 +1167,7 @@ mod tests {
             wheel: Vec::new(),
             repeat_relaxed: false,
             undo: None,
+            music: Default::default(),
             decision: None,
             history: vec![HistoryEntry {
                 at_ms: 0,
@@ -1124,6 +1223,25 @@ mod tests {
         assert!(migrated.offline_users.iter().all(|u| !u.is_host && u.id != "guest-b"));
         assert_eq!(migrated.options.len(), 2);
         assert_eq!(migrated.history.len(), 1);
+    }
+
+    #[test]
+    fn migration_preserves_only_the_promoted_listeners_channel() {
+        let mut prev = sample_room_state();
+        let channel = &mut prev.music.channels[0];
+        channel.members = vec![prev.host_id.clone(), "guest-b".into()];
+        channel.queue = vec!["yt:M7lc1UVf-VE".into()];
+        channel.playing = true;
+        channel.position_ms = 300;
+        channel.updated_ms = now_ms() - 2_000;
+        let next = build_migrated_room_state(&prev, "guest-b").unwrap();
+        let restored = &next.music.channels[0];
+        assert_eq!(restored.members, ["guest-b"]);
+        assert!(!restored.playing);
+        assert!(restored.position_ms >= 2300);
+        assert_eq!(restored.queue, prev.music.channels[0].queue);
+        let outside = build_migrated_room_state(&prev, "guest-c").unwrap();
+        assert!(outside.music.channels[0].members.is_empty());
     }
 
     #[test]

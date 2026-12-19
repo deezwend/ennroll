@@ -751,6 +751,7 @@ impl Room {
             persist: explicit || self.state.decision.is_some(),
             ..Default::default()
         };
+        self.state.music.disconnect(id, now);
         self.state.disconnect(id, explicit);
         self.set_ready(id, false);
         if explicit {
@@ -780,6 +781,13 @@ impl Room {
         };
         let permissions = self.state.permissions;
         match msg {
+            ClientMsg::Music { action } => {
+                let users = self.state.users.iter().map(|u| u.id.clone()).collect::<Vec<_>>();
+                let mut music = self.state.music.clone();
+                music.apply(actor, &self.state.host_id, &users, action, now)?;
+                self.state.music = music;
+                return Ok(out);
+            }
             ClientMsg::DirectMessage { .. } => {}
             ClientMsg::Join {
                 user_id,
