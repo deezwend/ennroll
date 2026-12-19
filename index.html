@@ -27,9 +27,6 @@
         </div>
         <div class="header-actions">
           <button id="lobby-settings-btn" class="btn btn-outline btn-icon" type="button" aria-haspopup="dialog" aria-controls="settings-modal">Ayarlar</button>
-          <button id="lobby-mute-btn" class="btn btn-outline btn-icon" type="button" data-tip="Ses">
-            Ses Açık
-          </button>
         </div>
       </header>
 
@@ -127,9 +124,7 @@
         <div class="topbar-actions">
           <button type="button" class="btn btn-outline btn-sm status-trigger" popovertarget="status-menu"></button>
           <button id="room-rules-btn" class="btn btn-outline btn-sm" type="button" aria-haspopup="dialog" aria-controls="rules-modal">Kurallar</button>
-          <button id="room-profile-btn" class="btn btn-outline btn-sm" type="button" data-tip="Profili Düzenle">Profil</button>
           <button id="room-settings-btn" class="btn btn-outline btn-sm" type="button" aria-haspopup="dialog" aria-controls="settings-modal">Ayarlar</button>
-          <button id="room-mute-btn" class="btn btn-outline btn-sm" type="button">Ses Açık</button>
           <button id="leave-room-btn" class="btn btn-danger btn-sm" type="button">Ayrıl</button>
         </div>
       </header>
@@ -337,119 +332,128 @@
           <button id="theme-close-btn" class="btn btn-outline btn-sm" type="button">Kapat</button>
         </div>
 
+        <nav class="settings-tabs" role="tablist" aria-label="Ayar sekmeleri">
+          <button class="settings-tab-btn active" type="button" role="tab" aria-selected="true" aria-controls="settings-tab-appearance" data-settings-tab="appearance">Görünüm</button>
+          <button class="settings-tab-btn" type="button" role="tab" aria-selected="false" aria-controls="settings-tab-profile" data-settings-tab="profile">Profil</button>
+          <button class="settings-tab-btn" type="button" role="tab" aria-selected="false" aria-controls="settings-tab-audio" data-settings-tab="audio">Ses</button>
+        </nav>
+
         <div class="theme-modal-body">
-          <section class="theme-section-head settings-update">
-            <h3 class="theme-section-title">Ennroll <span id="settings-version" class="version-chip"></span></h3>
-            <button id="check-update-btn" class="btn btn-outline btn-sm" type="button">Güncelleme Denetle</button>
-          </section>
-
-          <section class="theme-section">
-            <h3 class="theme-section-title">Hazır Temalar</h3>
-            <div id="theme-preset-grid" class="theme-preset-grid"></div>
-          </section>
-
-          <div class="theme-two-col">
-            <section class="theme-section">
-              <label class="theme-section-title" for="theme-font-select">Yazı Tipi</label>
-              <button type="button" id="theme-font-select" class="choice theme-select"></button>
+          <div id="settings-tab-appearance" class="settings-tab-pane active" role="tabpanel">
+            <section class="theme-section-head settings-update">
+              <h3 class="theme-section-title">Ennroll <span id="settings-version" class="version-chip"></span></h3>
+              <button id="check-update-btn" class="btn btn-outline btn-sm" type="button">Güncelleme Denetle</button>
             </section>
 
             <section class="theme-section">
-              <span class="theme-section-title">Yazı Boyutu</span>
-              <div id="theme-size-group" class="theme-segmented"></div>
-            </section>
-          </div>
-
-          <div class="theme-two-col">
-            <section class="theme-section">
-              <span class="theme-section-title">Köşe Yuvarlaklığı</span>
-              <div id="theme-radius-group" class="theme-segmented"></div>
+              <h3 class="theme-section-title">Hazır Temalar</h3>
+              <div id="theme-preset-grid" class="theme-preset-grid"></div>
             </section>
 
-            <section class="theme-section">
-              <span class="theme-section-title">Kenarlık Kalınlığı</span>
-              <div id="theme-border-group" class="theme-segmented"></div>
-            </section>
-          </div>
+            <div class="theme-two-col">
+              <section class="theme-section">
+                <label class="theme-section-title" for="theme-font-select">Yazı Tipi</label>
+                <button type="button" id="theme-font-select" class="choice theme-select"></button>
+              </section>
 
-          <section class="theme-section">
-            <div class="theme-section-head">
-              <h3 class="theme-section-title">Özel Renkler</h3>
-              <button id="theme-clear-overrides-btn" class="btn btn-outline btn-xs" type="button">Preset Renklerine Dön</button>
+              <section class="theme-section">
+                <span class="theme-section-title">Yazı Boyutu</span>
+                <div id="theme-size-group" class="theme-segmented"></div>
+              </section>
             </div>
-            <div id="theme-color-grid" class="theme-color-grid"></div>
-          </section>
-        </div>
 
-        <div class="theme-modal-footer">
-          <button id="theme-reset-btn" class="btn btn-outline" type="button">Temayı Sıfırla</button>
-          <button id="theme-done-btn" class="btn btn-primary" type="button">Tamam</button>
-        </div>
-      </div>
-    </div>
+            <div class="theme-two-col">
+              <section class="theme-section">
+                <span class="theme-section-title">Köşe Yuvarlaklığı</span>
+                <div id="theme-radius-group" class="theme-segmented"></div>
+              </section>
 
-    <!-- PROFILE EDITOR MODAL -->
-    <div id="profile-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="profile-modal-title">
-      <div class="modal-card profile-modal-card">
-        <div class="theme-modal-header">
-          <h2 id="profile-modal-title">Profili Düzenle</h2>
-          <button id="profile-close-btn" class="btn btn-outline btn-sm" type="button">Kapat</button>
-        </div>
+              <section class="theme-section">
+                <span class="theme-section-title">Kenarlık Kalınlığı</span>
+                <div id="theme-border-group" class="theme-segmented"></div>
+              </section>
+            </div>
 
-        <div class="profile-modal-body">
-          <div class="profile-preview-shell">
-            <div id="profile-edit-banner" class="profile-edit-banner">
-              <div class="profile-banner-actions">
-                <button id="profile-banner-upload-btn" class="btn btn-outline btn-xs" type="button">Kapak Seç</button>
-                <button id="profile-banner-adjust-btn" class="btn btn-outline btn-xs hidden" type="button">Konumlandır</button>
-                <button id="profile-banner-remove-btn" class="btn btn-danger btn-xs hidden" type="button">Kaldır</button>
+            <section class="theme-section">
+              <div class="theme-section-head">
+                <h3 class="theme-section-title">Özel Renkler</h3>
+                <button id="theme-clear-overrides-btn" class="btn btn-outline btn-xs" type="button">Preset Renklerine Dön</button>
               </div>
-              <input id="profile-banner-input" type="file" accept="image/png,image/jpeg,image/webp" class="hidden" />
-            </div>
+              <div id="theme-color-grid" class="theme-color-grid"></div>
+            </section>
+          </div>
 
-            <div class="profile-edit-avatar-row">
-              <div class="profile-avatar-edit-wrap">
-                <div id="profile-edit-avatar" class="profile-avatar profile-avatar-xl">
-                  <span id="profile-edit-initial">?</span>
+          <div id="settings-tab-profile" class="settings-tab-pane hidden" role="tabpanel">
+            <div class="profile-preview-shell">
+              <div id="profile-edit-banner" class="profile-edit-banner">
+                <div class="profile-banner-actions">
+                  <button id="profile-banner-upload-btn" class="btn btn-outline btn-xs" type="button">Kapak Seç</button>
+                  <button id="profile-banner-adjust-btn" class="btn btn-outline btn-xs hidden" type="button">Konumlandır</button>
+                  <button id="profile-banner-remove-btn" class="btn btn-danger btn-xs hidden" type="button">Kaldır</button>
                 </div>
-                <div class="profile-avatar-actions">
-                  <button id="profile-avatar-upload-btn" class="btn btn-outline btn-xs" type="button">Fotoğraf Seç</button>
-                  <button id="profile-avatar-adjust-btn" class="btn btn-outline btn-xs hidden" type="button">Konumlandır</button>
-                  <button id="profile-avatar-remove-btn" class="btn btn-danger btn-xs hidden" type="button">Kaldır</button>
+                <input id="profile-banner-input" type="file" accept="image/png,image/jpeg,image/webp" class="hidden" />
+              </div>
+
+              <div class="profile-edit-avatar-row">
+                <div class="profile-avatar-edit-wrap">
+                  <div id="profile-edit-avatar" class="profile-avatar profile-avatar-xl">
+                    <span id="profile-edit-initial">?</span>
+                  </div>
+                  <div class="profile-avatar-actions">
+                    <button id="profile-avatar-upload-btn" class="btn btn-outline btn-xs" type="button">Fotoğraf Seç</button>
+                    <button id="profile-avatar-adjust-btn" class="btn btn-outline btn-xs hidden" type="button">Konumlandır</button>
+                    <button id="profile-avatar-remove-btn" class="btn btn-danger btn-xs hidden" type="button">Kaldır</button>
+                  </div>
+                  <input id="profile-avatar-input" type="file" accept="image/png,image/jpeg,image/webp" class="hidden" />
                 </div>
-                <input id="profile-avatar-input" type="file" accept="image/png,image/jpeg,image/webp" class="hidden" />
               </div>
             </div>
-          </div>
 
-          <div class="form-group">
-            <label for="profile-name">Takma Ad</label>
-            <input autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" id="profile-name" type="text" maxlength="20" placeholder="Adın" />
-          </div>
-
-          <div class="form-group">
-            <div class="profile-bio-head">
-              <label for="profile-bio-input">Profil Açıklaması</label>
-              <span id="profile-bio-count" class="profile-char-count">0/140</span>
+            <div class="form-group">
+              <label for="profile-name">Takma Ad</label>
+              <input autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" id="profile-name" type="text" maxlength="20" placeholder="Adın" />
             </div>
-            <textarea autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off"
-              id="profile-bio-input"
-              class="profile-bio-textarea"
-              rows="3"
-              maxlength="140"
-              placeholder="Kendinden kısaca bahset..."
-            ></textarea>
+
+            <div class="form-group">
+              <div class="profile-bio-head">
+                <label for="profile-bio-input">Profil Açıklaması</label>
+                <span id="profile-bio-count" class="profile-char-count">0/140</span>
+              </div>
+              <textarea autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off"
+                id="profile-bio-input"
+                class="profile-bio-textarea"
+                rows="3"
+                maxlength="140"
+                placeholder="Kendinden kısaca bahset..."
+              ></textarea>
+            </div>
+
+            <div class="form-group">
+              <span class="label-text">Renk</span>
+              <div id="profile-colors" class="swatch-row"></div>
+            </div>
           </div>
 
-          <div class="form-group">
-            <span class="label-text">Renk</span>
-            <div id="profile-colors" class="swatch-row"></div>
+          <div id="settings-tab-audio" class="settings-tab-pane hidden" role="tabpanel">
+            <section class="theme-section settings-audio-row">
+              <div class="settings-audio-info">
+                <h3 class="theme-section-title">Ses Efektleri</h3>
+                <p class="settings-audio-desc">Çark çevirme tıklama ve sonuç seslerini açıp kapat.</p>
+              </div>
+              <div id="settings-sound-group" class="theme-segmented settings-sound-toggle"></div>
+            </section>
           </div>
         </div>
 
         <div class="theme-modal-footer">
-          <button id="profile-cancel-btn" class="btn btn-outline" type="button">İptal</button>
-          <button id="profile-save-btn" class="btn btn-primary" type="button">Kaydet</button>
+          <div class="settings-footer-left">
+            <button id="theme-reset-btn" class="btn btn-outline" type="button">Temayı Sıfırla</button>
+            <button id="profile-cancel-btn" class="btn btn-outline hidden" type="button">İptal</button>
+          </div>
+          <div class="settings-footer-right">
+            <button id="theme-done-btn" class="btn btn-primary" type="button">Tamam</button>
+            <button id="profile-save-btn" class="btn btn-primary hidden" type="button">Kaydet</button>
+          </div>
         </div>
       </div>
     </div>

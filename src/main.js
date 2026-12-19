@@ -56,8 +56,6 @@ const els = {
   confettiCanvas: $('confetti-canvas'),
   lobbyView: $('lobby-view'),
   roomView: $('room-view'),
-  lobbyMuteBtn: $('lobby-mute-btn'),
-  roomMuteBtn: $('room-mute-btn'),
   profileName: $('profile-name'),
   profileColors: $('profile-colors'),
   lobbyProfileCard: $('lobby-profile-card'),
@@ -68,9 +66,6 @@ const els = {
   lobbyProfileColorDot: $('lobby-profile-color-dot'),
   lobbyProfileBio: $('lobby-profile-bio'),
   lobbyEditProfileBtn: $('lobby-edit-profile-btn'),
-  roomProfileBtn: $('room-profile-btn'),
-  profileModal: $('profile-modal'),
-  profileCloseBtn: $('profile-close-btn'),
   profileCancelBtn: $('profile-cancel-btn'),
   profileSaveBtn: $('profile-save-btn'),
   profileEditBanner: $('profile-edit-banner'),
@@ -180,6 +175,7 @@ const els = {
   themeRadiusGroup: $('theme-radius-group'),
   themeBorderGroup: $('theme-border-group'),
   themeColorGrid: $('theme-color-grid'),
+  settingsSoundGroup: $('settings-sound-group'),
 };
 
 const initialProfile = loadProfile(localStorage, USER_COLORS[0]);
@@ -305,10 +301,23 @@ function showToast(message, isError = false) {
   }, 2800);
 }
 
-function updateMuteButtons() {
-  const label = isMuted() ? 'Ses Kapalı' : 'Ses Açık';
-  els.lobbyMuteBtn.textContent = label;
-  els.roomMuteBtn.textContent = label;
+function renderAudioSettings() {
+  const activeId = isMuted() ? 'off' : 'on';
+  renderSegmentedButtons(
+    els.settingsSoundGroup,
+    [
+      { id: 'on', name: 'Ses Açık' },
+      { id: 'off', name: 'Ses Kapalı' },
+    ],
+    activeId,
+    (id) => {
+      const wantMuted = id === 'off';
+      if (isMuted() !== wantMuted) {
+        toggleMute();
+      }
+      renderAudioSettings();
+    }
+  );
 }
 
 function applyAvatarElement(avatarEl, initialEl, { avatar, name, color }) {
@@ -408,7 +417,7 @@ function renderProfileEditorPreview() {
   els.profileBioCount.textContent = `${draft.bio.length}/${PROFILE_LIMITS.bioMax}`;
 }
 
-function openProfileModal({ focusName = false } = {}) {
+function loadProfileDraftIntoEditor() {
   appState.profileDraft = {
     name: appState.userName,
     color: appState.userColor,
@@ -420,14 +429,14 @@ function openProfileModal({ focusName = false } = {}) {
   els.profileBioInput.value = appState.profileDraft.bio;
   renderColorSwatches();
   renderProfileEditorPreview();
-  els.profileModal.classList.remove('hidden');
-  if (focusName) {
-    setTimeout(() => els.profileName.focus(), 0);
-  }
+}
+
+function openProfileModal({ focusName = false } = {}) {
+  openSettingsModal('profile', { focusName });
 }
 
 function closeProfileModal() {
-  els.profileModal.classList.add('hidden');
+  closeSettingsModal();
 }
 
 async function handleSaveProfile() {
@@ -1532,7 +1541,7 @@ const setIdle = initStatusMenu(appState.presence, status => {
 });
 listen('session_idle', event => setIdle(event.payload));
 renderLobbyProfileCard();
-updateMuteButtons();
+renderAudioSettings();
 
 els.lobbyProfileCard.addEventListener('click', () => openProfileModal());
 els.lobbyProfileCard.addEventListener('keydown', (e) => {
@@ -1572,14 +1581,8 @@ function setupPanel(name, label, collapseOnNarrow) {
 setupPanel('members', 'Üye listesini', true);
 const setSideExpanded = setupPanel('side', 'Sağ paneli', false);
 
-els.roomProfileBtn.addEventListener('click', () => openProfileModal());
-
-els.profileCloseBtn.addEventListener('click', closeProfileModal);
 els.profileCancelBtn.addEventListener('click', closeProfileModal);
 els.profileSaveBtn.addEventListener('click', handleSaveProfile);
-els.profileModal.addEventListener('click', (e) => {
-  if (e.target === els.profileModal) closeProfileModal();
-});
 
 els.profileName.addEventListener('input', () => {
   appState.profileDraft.name = els.profileName.value;
@@ -1674,15 +1677,6 @@ els.profileViewModal.addEventListener('click', (e) => {
 els.profileViewEditBtn.addEventListener('click', () => {
   closeProfileViewModal();
   openProfileModal();
-});
-
-els.lobbyMuteBtn.addEventListener('click', () => {
-  toggleMute();
-  updateMuteButtons();
-});
-els.roomMuteBtn.addEventListener('click', () => {
-  toggleMute();
-  updateMuteButtons();
 });
 
 els.ipSelect.addEventListener('change', () => {
@@ -1983,8 +1977,11 @@ els.updateModal.addEventListener('click', (e) => {
   if (e.target === els.updateModal) closeUpdateModal();
 });
 
-els.lobbySettingsBtn.addEventListener('click', openSettingsModal);
-els.roomSettingsBtn.addEventListener('click', openSettingsModal);
+els.lobbySettingsBtn.addEventListener('click', () => openSettingsModal('appearance'));
+els.roomSettingsBtn.addEventListener('click', () => openSettingsModal('appearance'));
+els.settingsModal.querySelectorAll('[data-settings-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => setSettingsTab(btn.dataset.settingsTab));
+});
 els.themeCloseBtn.addEventListener('click', closeSettingsModal);
 els.themeDoneBtn.addEventListener('click', closeSettingsModal);
 els.settingsModal.addEventListener('click', (e) => {
@@ -2018,8 +2015,6 @@ document.addEventListener('keydown', (e) => {
     closeCropModal();
   } else if (!els.profileViewModal.classList.contains('hidden')) {
     closeProfileViewModal();
-  } else if (!els.profileModal.classList.contains('hidden')) {
-    closeProfileModal();
   } else if (!els.updateModal.classList.contains('hidden')) {
     closeUpdateModal();
   } else if (!els.settingsModal.classList.contains('hidden')) {
@@ -2165,12 +2160,38 @@ function renderSettingsModal() {
   if (els.themeClearOverridesBtn) {
     els.themeClearOverridesBtn.disabled = Object.keys(prefs.overrides).length === 0;
   }
+
+  renderAudioSettings();
 }
 
-function openSettingsModal() {
-  renderSettingsModal();
-  els.settingsModal.classList.remove('hidden');
+function setSettingsTab(tab = 'appearance') {
+  const activeTab = ['appearance', 'profile', 'audio'].includes(tab) ? tab : 'appearance';
+  els.settingsModal.querySelectorAll('[data-settings-tab]').forEach((btn) => {
+    const isActive = btn.dataset.settingsTab === activeTab;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-selected', String(isActive));
+  });
+  ['appearance', 'profile', 'audio'].forEach((name) => {
+    const pane = $(`settings-tab-${name}`);
+    const isActive = name === activeTab;
+    pane.classList.toggle('active', isActive);
+    pane.classList.toggle('hidden', !isActive);
+  });
+  els.themeResetBtn.classList.toggle('hidden', activeTab !== 'appearance');
+  els.themeDoneBtn.classList.toggle('hidden', activeTab === 'profile');
+  els.profileCancelBtn.classList.toggle('hidden', activeTab !== 'profile');
+  els.profileSaveBtn.classList.toggle('hidden', activeTab !== 'profile');
   els.settingsModal.querySelector('.theme-modal-body').scrollTop = 0;
+}
+
+function openSettingsModal(tab = 'appearance', { focusName = false } = {}) {
+  loadProfileDraftIntoEditor();
+  renderSettingsModal();
+  setSettingsTab(tab);
+  els.settingsModal.classList.remove('hidden');
+  if (focusName && tab === 'profile') {
+    setTimeout(() => els.profileName.focus(), 0);
+  }
 }
 
 function closeSettingsModal() {
