@@ -158,8 +158,8 @@ export class WheelRenderer {
     }
   }
 
-  triggerPointerTick(speedRatio) {
-    playTick(speedRatio);
+  triggerPointerTick() {
+    playTick();
     if (!this.pointerEl) return;
     this.pointerEl.classList.add('tick');
     clearTimeout(this.tickTimer);
@@ -201,7 +201,7 @@ export class WheelRenderer {
       const curSlice = this.getSliceIndexAtTop(this.angle, n);
       if (curSlice !== lastSlice && t < 1) {
         lastSlice = curSlice;
-        this.triggerPointerTick(1 - t);
+        this.triggerPointerTick();
       }
 
       if (t < 1) {

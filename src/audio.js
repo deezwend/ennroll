@@ -1,17 +1,46 @@
-let audioCtx = null;
-let muted = localStorage.getItem('ennroll_muted') === '1';
+import tickUrl from './sounds/click_003.ogg';
+import winUrl from './sounds/jingles_PIZZI02.ogg';
 
-function ensureCtx() {
-  if (!audioCtx) {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (Ctx) {
-      audioCtx = new Ctx();
-    }
+let muted = localStorage.getItem('ennroll_muted') === '1';
+const Context = window.AudioContext || window.webkitAudioContext;
+const ctx = Context ? new Context() : null;
+const playing = new Set();
+
+async function loadSound(url) {
+  if (!ctx) return null;
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await ctx.decodeAudioData(await response.arrayBuffer());
+  } catch (error) {
+    console.warn('Ses yüklenemedi', url, error);
+    return null;
   }
-  if (audioCtx && audioCtx.state === 'suspended') {
-    audioCtx.resume().catch(() => {});
-  }
-  return audioCtx;
+}
+
+// Decode once before the first spin. Never queue missed ticks while loading.
+let tickBuffer;
+loadSound(tickUrl).then(buffer => { tickBuffer = buffer; });
+const winBuffer = loadSound(winUrl);
+
+function resumeAudio() {
+  if (!muted && ctx?.state === 'suspended') ctx.resume().catch(() => {});
+}
+
+// A remote player can start a spin outside a local user gesture.
+window.addEventListener('pointerdown', resumeAudio, { once: true });
+window.addEventListener('keydown', resumeAudio, { once: true });
+
+function play(buffer, volume) {
+  if (muted || !buffer || ctx.state !== 'running') return;
+  const source = ctx.createBufferSource();
+  const gain = ctx.createGain();
+  source.buffer = buffer;
+  gain.gain.value = volume;
+  source.connect(gain).connect(ctx.destination);
+  playing.add(source);
+  source.onended = () => playing.delete(source);
+  source.start();
 }
 
 export function isMuted() {
@@ -21,51 +50,22 @@ export function isMuted() {
 export function toggleMute() {
   muted = !muted;
   localStorage.setItem('ennroll_muted', muted ? '1' : '0');
+  if (muted) {
+    for (const source of playing) source.stop();
+    playing.clear();
+  } else {
+    resumeAudio();
+  }
   return muted;
 }
 
-export function playTick(speedRatio = 0.5) {
-  if (muted) return;
-  const ctx = ensureCtx();
-  if (!ctx) return;
-
-  const now = ctx.currentTime;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-
-  osc.type = 'triangle';
-  const freq = 520 + Math.min(1, Math.max(0, speedRatio)) * 220;
-  osc.frequency.setValueAtTime(freq, now);
-  osc.frequency.exponentialRampToValueAtTime(220, now + 0.035);
-
-  gain.gain.setValueAtTime(0.08, now);
-  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
-
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-  osc.start(now);
-  osc.stop(now + 0.05);
+export function playTick() {
+  resumeAudio();
+  play(tickBuffer, 0.4);
 }
 
-export function playWin() {
+export async function playWin() {
   if (muted) return;
-  const ctx = ensureCtx();
-  if (!ctx) return;
-
-  const now = ctx.currentTime;
-  const notes = [392.0, 493.88, 587.33, 783.99];
-  notes.forEach((freq, i) => {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    const t = now + i * 0.075;
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(freq, t);
-    gain.gain.setValueAtTime(0.001, t);
-    gain.gain.linearRampToValueAtTime(0.11, t + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(t);
-    osc.stop(t + 0.45);
-  });
+  resumeAudio();
+  play(await winBuffer, 0.44);
 }
