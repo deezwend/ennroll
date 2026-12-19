@@ -1,3 +1,7 @@
+export function roomMembers(room) {
+  return [...(room?.users ?? []), ...(room?.offline_users ?? [])];
+}
+
 export const statuses = {
   online: ['Çevrim içi'],
   idle: ['Boşta'],

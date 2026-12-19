@@ -77,6 +77,7 @@ pub fn room_state_from_host_session(host: &PersistedHostSession) -> RoomState {
         },
         is_spinning: false,
         users: vec![host_user],
+        offline_users: host.offline_users.clone(),
         options: host.options.clone(),
         history: host.history.clone(),
     }
@@ -101,6 +102,7 @@ pub fn host_session_from_room_state(
         ready_mode: state.ready_mode,
         options: state.options.clone(),
         history: state.history.clone(),
+        offline_users: state.offline_except(&host_user.id),
         host_user,
     })
 }
@@ -237,6 +239,7 @@ mod tests {
                 spinner_name: "Deniz".to_string(),
                 timestamp: "23:10".to_string(),
             }],
+            offline_users: Vec::new(),
             host_user: UserInfo {
                 id: "host-123".to_string(),
                 name: "Deniz".to_string(),
@@ -319,7 +322,7 @@ mod tests {
     fn host_session_from_room_state_captures_host_and_state() {
         let original = sample_host_session();
         let mut state = room_state_from_host_session(&original);
-        // Simulate a guest currently connected — only host should be stored.
+        // Simulate a guest currently connected — only the host stays connected after restore.
         state.users.push(UserInfo {
             id: "guest-1".to_string(),
             name: "Arkadaş".to_string(),
@@ -335,6 +338,11 @@ mod tests {
 
         let snapshot = host_session_from_room_state("room-abc", "host-123", &state)
             .expect("snapshot host session");
-        assert_eq!(snapshot, original);
+        let restored = room_state_from_host_session(&snapshot);
+        assert_eq!(restored.users, vec![original.host_user.clone()]);
+        assert_eq!(restored.offline_users.len(), 1);
+        assert_eq!(restored.offline_users[0].id, "guest-1");
+        assert!(restored.offline_users[0].peer_ip.is_empty());
+        assert_eq!(PersistedHostSession { offline_users: vec![], ..snapshot }, original);
     }
 }

@@ -646,6 +646,18 @@ input::placeholder {
   text-overflow: ellipsis;
 }
 
+.user-pill.is-offline .user-pill-avatar {
+  filter: grayscale(1);
+  opacity: 0.65;
+}
+
+.user-pill.is-offline:not(.is-host) .member-name::after {
+  content: 'Çevrimdışı';
+  display: block;
+  font-size: var(--font-size-xs);
+  color: var(--text-2);
+}
+
 .is-host .member-name::after {
   content: 'Kurucu';
   display: block;

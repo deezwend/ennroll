@@ -1,6 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPresenceTracker, formatPresenceNotification, effectiveStatus, loadStatus, statusOf, statusLabel } from './presence.js';
+import { createPresenceTracker, formatPresenceNotification, effectiveStatus, loadStatus, roomMembers, statusOf, statusLabel } from './presence.js';
+
+test('sidebar retains disconnected members and recognizes them on return', () => {
+  const me = { id: 'me' };
+  const guest = { id: 'guest', name: 'Ali' };
+  const active = roomMembers({ users: [me, guest] });
+  const room = { users: [me], offline_users: [{ ...guest, status: 'offline' }] };
+  const members = roomMembers(room);
+  assert.deepEqual(members.map(u => u.id), ['me', 'guest']);
+  assert.equal(statusLabel(statusOf(members[1])), 'Çevrimdışı');
+  assert.deepEqual(room.users, [me]);
+  const tracker = createPresenceTracker();
+  tracker.update(active, 'me');
+  assert.deepEqual(tracker.update(members, 'me').map(e => e.type), ['offline']);
+  assert.deepEqual(tracker.update(members, 'me'), []);
+  assert.deepEqual(tracker.update(active, 'me').map(e => e.type), ['online']);
+  assert.deepEqual(roomMembers(null), []);
+});
 
 test('formatPresenceNotification formats joined, online, and offline messages in Turkish', () => {
   assert.deepEqual(formatPresenceNotification({ type: 'joined', name: 'Ali' }), {

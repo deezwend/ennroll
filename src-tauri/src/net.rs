@@ -17,7 +17,10 @@ use tauri::{AppHandle, Emitter};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::{broadcast, mpsc, Mutex};
 use tokio::task::JoinHandle;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{
+    protocol::{frame::coding::CloseCode, CloseFrame},
+    Message,
+};
 use uuid::Uuid;
 
 pub const DEFAULT_WS_PORT: u16 = 45454;
@@ -197,7 +200,7 @@ pub(crate) struct HostRuntime {
 }
 
 pub(crate) struct ClientRuntime {
-    tx: mpsc::UnboundedSender<String>,
+    tx: mpsc::UnboundedSender<Message>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -304,7 +307,7 @@ impl AppNetState {
         list
     }
 
-    async fn stop_session(&self) {
+    async fn stop_session(&self, explicit_leave: bool) {
         let mut session = self.session.lock().await;
         match std::mem::replace(&mut *session, ActiveSession::None) {
             ActiveSession::Host(host) => {
@@ -313,7 +316,13 @@ impl AppNetState {
                 }
             }
             ActiveSession::Client(client) => {
-                for task in client.tasks {
+                if explicit_leave {
+                    let _ = client.tx.send(leave_frame());
+                }
+                for mut task in client.tasks {
+                    if explicit_leave {
+                        let _ = tokio::time::timeout(Duration::from_millis(500), &mut task).await;
+                    }
                     task.abort();
                 }
             }
@@ -322,7 +331,7 @@ impl AppNetState {
     }
 
     pub async fn leave_room(&self) {
-        self.stop_session().await;
+        self.stop_session(true).await;
         let _ = storage::clear_session();
     }
 
@@ -357,6 +366,7 @@ impl AppNetState {
             elimination_mode: false,
             ready_mode: false,
             is_spinning: false,
+            offline_users: Vec::new(),
             users: vec![UserInfo {
                 id: host_user_id.clone(),
                 name: sanitize_text(&user_name, MAX_NAME_CHARS),
@@ -405,7 +415,7 @@ impl AppNetState {
         host_user_id: String,
         initial_state: RoomState,
     ) -> Result<(RoomState, String), String> {
-        self.stop_session().await;
+        self.stop_session(false).await;
         self.ensure_discovery_listener(app.clone()).await;
 
         let port = initial_state.port;
@@ -447,6 +457,7 @@ impl AppNetState {
                     let (mailbox, mut inbox) = mpsc::channel(128);
                     let (mut write, mut read) = ws_stream.split();
                     let mut user_id: Option<String> = None;
+                    let mut explicit_leave = false;
 
                     // Send current state immediately
                     {
@@ -488,7 +499,11 @@ impl AppNetState {
                                             ).await;
                                         }
                                     }
-                                    Some(Ok(Message::Close(_))) | None => break,
+                                    Some(Ok(frame @ Message::Close(_))) => {
+                                        explicit_leave = frame == leave_frame();
+                                        break;
+                                    }
+                                    None => break,
                                     Some(Err(_)) => break,
                                     _ => {}
                                 }
@@ -518,9 +533,12 @@ impl AppNetState {
                         let mut peers = peers.lock().await;
                         peers.remove(&uid);
                         let mut st = conn_state.lock().await;
-                        st.users.retain(|u| u.id != uid);
+                        st.disconnect(&uid, explicit_leave);
                         let snapshot = st.clone();
                         drop(st);
+                        if explicit_leave {
+                            persist_host_state(&conn_room_id, &conn_host_id, &snapshot);
+                        }
                         emit_state(&conn_app, &conn_tx, snapshot);
                     }
                 });
@@ -662,7 +680,7 @@ impl AppNetState {
         user_status: crate::models::Presence,
         existing_user_id: Option<String>,
     ) -> Result<String, String> {
-        self.stop_session().await;
+        self.stop_session(false).await;
 
         let clean_ip = host_ip.trim();
         if clean_ip.is_empty() {
@@ -681,7 +699,7 @@ impl AppNetState {
 
         let (ws_stream, _) = connect_res;
         let (mut write, mut read) = ws_stream.split();
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
         let user_id = existing_user_id
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| Uuid::new_v4().to_string());
@@ -726,8 +744,12 @@ impl AppNetState {
                     }
                     outgoing = out_rx.recv() => {
                         match outgoing {
-                            Some(json) => {
-                                if write.send(Message::Text(json.into())).await.is_err() {
+                            Some(frame @ Message::Close(_)) => {
+                                let _ = write.send(frame).await;
+                                break;
+                            }
+                            Some(frame) => {
+                                if write.send(frame).await.is_err() {
                                     let _ = read_app.emit("net_disconnected", "Mesaj gönderilemedi.");
                                     break;
                                 }
@@ -789,12 +811,19 @@ impl AppNetState {
                 let json = serde_json::to_string(&msg).map_err(|e| e.to_string())?;
                 client
                     .tx
-                    .send(json)
+                    .send(Message::Text(json.into()))
                     .map_err(|_| "Bağlantı kopmuş görünüyor.".to_string())
             }
             ActiveSession::None => Err("Aktif bir oda yok.".to_string()),
         }
     }
+}
+
+fn leave_frame() -> Message {
+    Message::Close(Some(CloseFrame {
+        code: CloseCode::Normal,
+        reason: "leave_room".into(),
+    }))
 }
 
 fn emit_state(app: &AppHandle, tx: &broadcast::Sender<String>, state: RoomState) {
@@ -862,6 +891,7 @@ pub(crate) fn build_migrated_room_state(
         },
         is_spinning: false,
         users: vec![new_host],
+        offline_users: prev.offline_except(clean_id),
         options: prev.options.clone(),
         history: prev.history.clone(),
     })
@@ -877,7 +907,7 @@ async fn apply_action(
     msg: ClientMsg,
 ) {
     let mut spin_to_spawn: Option<(SpinEvent, bool)> = None;
-    let should_persist = !matches!(&msg, ClientMsg::Join { .. } | ClientMsg::SetStatus { .. } | ClientMsg::Spin);
+    let should_persist = !matches!(&msg, ClientMsg::SetStatus { .. } | ClientMsg::Spin);
 
     {
         let mut st = state.lock().await;
@@ -913,7 +943,7 @@ async fn apply_action(
                         u.peer_ip = clean_peer_ip;
                     }
                 } else {
-                    st.users.push(UserInfo {
+                    st.join(UserInfo {
                         id: user_id,
                         name: clean,
                         color,
@@ -1208,6 +1238,7 @@ mod tests {
             elimination_mode: true,
             ready_mode: true,
             is_spinning: true,
+            offline_users: Vec::new(),
             users: vec![
                 UserInfo {
                     id: "host-a".to_string(),
@@ -1273,6 +1304,29 @@ mod tests {
     }
 
     #[test]
+    fn disconnect_and_rejoin_keep_one_member_and_refresh_profile() {
+        let mut state = sample_room_state();
+        let mut guest = state.users[1].clone();
+        state.disconnect(&guest.id, false);
+        state.disconnect(&guest.id, false);
+        assert_eq!(state.users.len(), 2);
+        assert_eq!(state.offline_users.len(), 1);
+        let offline = &state.offline_users[0];
+        assert_eq!(offline.name, guest.name);
+        assert_eq!(offline.status, crate::models::Presence::Offline);
+        assert!(offline.peer_ip.is_empty());
+        assert!(build_migrated_room_state(&state, &guest.id).is_err());
+        guest.name = "Updated".into();
+        state.join(guest.clone());
+        assert!(state.offline_users.is_empty());
+        assert_eq!(state.users.len(), 3);
+        assert_eq!(state.users.last(), Some(&guest));
+        state.disconnect(&guest.id, true);
+        assert_eq!(state.users.len(), 2);
+        assert!(state.offline_users.is_empty());
+    }
+
+    #[test]
     fn build_migrated_room_state_promotes_new_host_and_preserves_room() {
         let prev = sample_room_state();
         let migrated = build_migrated_room_state(&prev, "guest-b").expect("migrate to guest-b");
@@ -1287,6 +1341,8 @@ mod tests {
         assert_eq!(migrated.users.len(), 1);
         assert_eq!(migrated.users[0].id, "guest-b");
         assert!(migrated.users[0].is_host);
+        assert_eq!(migrated.offline_users.len(), 2);
+        assert!(migrated.offline_users.iter().all(|u| !u.is_host && u.id != "guest-b"));
         assert_eq!(migrated.options.len(), 2);
         assert_eq!(migrated.history.len(), 1);
     }
@@ -1325,6 +1381,7 @@ mod tests {
         let parsed: RoomState = serde_json::from_str(json).expect("deserialize legacy RoomState");
         assert_eq!(parsed.room_id, "");
         assert_eq!(parsed.users[0].peer_ip, "");
+        assert!(parsed.offline_users.is_empty());
     }
 
     #[tokio::test]

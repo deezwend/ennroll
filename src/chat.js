@@ -43,7 +43,7 @@ export function createChat({ state, avatar, profile, refresh, send, error }) {
     peer = online || { ...peer, status: 'offline' };
     avatar(icon, icon, peer);
     panel.querySelector('#chat-name').textContent = peer.name;
-    panel.querySelector('#chat-status').textContent = online ? statusLabel(statusOf(peer)) + ' · Profili gör' : 'Odadan ayrıldı';
+    panel.querySelector('#chat-status').textContent = statusLabel(statusOf(peer)) + ' · Profili gör';
     input.disabled = !online;
     submit.disabled = !online || !input.value.trim();
   }

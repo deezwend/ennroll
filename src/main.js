@@ -42,7 +42,7 @@ import {
   MIGRATION_RECONNECT_DELAYS_MS,
 } from './session.js';
 import { initStatusMenu } from './status-menu.js';
-import { createPresenceTracker, loadStatus, statusLabel, statusOf } from './presence.js';
+import { createPresenceTracker, loadStatus, roomMembers, statusLabel, statusOf } from './presence.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -826,7 +826,7 @@ async function handleJoinRoom() {
 }
 
 function enterRoomView() {
-  if (appState.roomState) renderUsers(appState.roomState.users);
+  if (appState.roomState) renderUsers();
   presenceTracker.reset();
   els.lobbyView.classList.add('hidden');
   els.roomView.classList.remove('hidden');
@@ -1042,7 +1042,7 @@ async function sendAction(action) {
 
 function applyRoomState(state) {
   if (appState.roomState && state.room_id !== appState.roomState.room_id) chat.reset();
-  const presenceEvents = presenceTracker.update(state.users, appState.myUserId);
+  const presenceEvents = presenceTracker.update(roomMembers(state), appState.myUserId);
   for (const event of presenceEvents) {
     sendNativeNotification(event.title, event.body);
   }
@@ -1083,7 +1083,7 @@ function applyRoomState(state) {
     wheel.setOptions(state.options);
   }
 
-  renderUsers(state.users);
+  renderUsers();
   renderOptions(state.options, optionsLocked);
   renderSavedLists();
   renderHistory(state.history);
@@ -1093,18 +1093,20 @@ const chat = createChat({
   state: appState,
   avatar: applyAvatarElement,
   profile: openProfileViewModal,
-  refresh: () => renderUsers(appState.roomState?.users || []),
+  refresh: renderUsers,
   send: action => invoke('send_action', { action }),
   error: err => showToast(String(err), true),
 });
 
-function renderUsers(users) {
-  chat.sync(users);
+function renderUsers() {
+  const users = roomMembers(appState.roomState);
+  const connected = appState.roomState?.users ?? [];
+  chat.sync(connected);
   if (!els.profileViewModal.classList.contains('hidden')) {
     const id = $('profile-status').dataset.user;
     renderProfileStatus(users.find(u => u.id === id) || { id, status: 'offline' });
   }
-  els.roomUserCount.textContent = users.length;
+  els.roomUserCount.textContent = connected.length;
   els.roomUsers.innerHTML = '';
   users.forEach((u) => {
     const pill = document.createElement('button');
@@ -1114,9 +1116,10 @@ function renderUsers(users) {
     const self = u.id === appState.myUserId;
     const status = self ? appState.presence.status : statusOf(u);
     pill.dataset.tip += ' · ' + statusLabel(status, self);
-    pill.dataset.tip += self ? ' · Profilim' : ' · Sohbet başlat';
+    pill.dataset.tip += self ? ' · Profilim' : ' · Sohbeti aç';
     pill.setAttribute('aria-label', pill.dataset.tip);
     pill.classList.toggle('is-host', u.is_host);
+    pill.classList.toggle('is-offline', !self && status === 'offline');
 
     const avatar = document.createElement('span');
     avatar.className = 'user-pill-avatar';
@@ -1435,7 +1438,7 @@ initControls(showToast);
 els.joinPort.value = appState.lastJoinPort;
 const setIdle = initStatusMenu(appState.presence, status => {
   if (!appState.roomState) return;
-  renderUsers(appState.roomState.users);
+  renderUsers();
   sendAction({ type: 'set_status', status });
 });
 listen('session_idle', event => setIdle(event.payload));

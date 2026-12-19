@@ -75,8 +75,47 @@ pub struct RoomState {
     pub ready_mode: bool,
     pub is_spinning: bool,
     pub users: Vec<UserInfo>,
+    #[serde(default)]
+    pub offline_users: Vec<UserInfo>,
     pub options: Vec<WheelOption>,
     pub history: Vec<HistoryEntry>,
+}
+
+impl UserInfo {
+    fn into_offline(mut self) -> Self {
+        self.status = Presence::Offline;
+        self.is_host = false;
+        self.peer_ip.clear();
+        self.banner.clear();
+        self
+    }
+}
+
+impl RoomState {
+    pub fn disconnect(&mut self, id: &str, explicit_leave: bool) {
+        if let Some(index) = self.users.iter().position(|u| u.id == id && !u.is_host) {
+            let user = self.users.remove(index);
+            if !explicit_leave {
+                self.offline_users.push(user.into_offline());
+            }
+        }
+    }
+
+    pub fn join(&mut self, user: UserInfo) {
+        self.offline_users.retain(|u| u.id != user.id);
+        self.users.push(user);
+    }
+
+    // After a host change or restart, only the host is connected until guests rejoin.
+    pub fn offline_except(&self, host_id: &str) -> Vec<UserInfo> {
+        self.users
+            .iter()
+            .chain(&self.offline_users)
+            .filter(|u| u.id != host_id)
+            .cloned()
+            .map(UserInfo::into_offline)
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -205,6 +244,8 @@ pub struct PersistedHostSession {
     #[serde(default)]
     pub history: Vec<HistoryEntry>,
     pub host_user: UserInfo,
+    #[serde(default)]
+    pub offline_users: Vec<UserInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
