@@ -1,4 +1,5 @@
 import { playTick } from './audio.js';
+import { sliceAngles } from './rules.js';
 
 // Strictly NO blue or purple — vivid flat warm & natural colors
 export const SLICE_COLORS = [
@@ -45,6 +46,7 @@ export class WheelRenderer {
     this.ctx = canvas.getContext('2d');
     this.pointerEl = pointerEl;
     this.options = [];
+    this.emptyLabel = 'Seçenek Ekle';
     this.angle = 0; // radians
     this.animFrame = null;
     this.tickTimer = null;
@@ -69,13 +71,13 @@ export class WheelRenderer {
     this.draw();
   }
 
-  getSliceIndexAtTop(angleRad, count) {
-    if (count <= 0) return -1;
-    const step = (Math.PI * 2) / count;
+  getSliceIndexAtTop(angleRad, slices) {
+    if (!slices.length) return -1;
     // Pointer is at -PI/2 (top of circle)
     const raw = (-Math.PI / 2 - angleRad) % (Math.PI * 2);
     const normalized = (raw + Math.PI * 2) % (Math.PI * 2);
-    return Math.floor(normalized / step) % count;
+    const found = slices.findIndex((s) => normalized < s.start + s.size);
+    return found < 0 ? slices.length - 1 : found;
   }
 
   draw() {
@@ -104,16 +106,17 @@ export class WheelRenderer {
       ctx.font = `700 22px ${this.theme.fontFamily}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('Seçenek Ekle', cx, cy + 72);
+      ctx.fillText(this.emptyLabel, cx, cy + 72);
       return;
     }
 
     const n = this.options.length;
-    const step = (Math.PI * 2) / n;
+    const slices = sliceAngles(this.options.map((o) => o.weight ?? 1));
 
     for (let i = 0; i < n; i++) {
       const opt = this.options[i];
-      const start = this.angle + i * step;
+      const step = slices[i].size;
+      const start = this.angle + slices[i].start;
       const end = start + step;
       const fill = SLICE_COLORS[opt.color_index % SLICE_COLORS.length];
 
@@ -148,7 +151,7 @@ export class WheelRenderer {
 
     // Small rim pegs at slice dividers
     for (let i = 0; i < n; i++) {
-      const pegAngle = this.angle + i * step;
+      const pegAngle = this.angle + slices[i].start;
       const px = cx + Math.cos(pegAngle) * (outerRadius - 5);
       const py = cy + Math.sin(pegAngle) * (outerRadius - 5);
       ctx.beginPath();
@@ -174,9 +177,11 @@ export class WheelRenderer {
       this.animFrame = null;
     }
 
-    const n = spinEvent.total_options;
-    const step = (Math.PI * 2) / n;
-    const targetSliceCenter = (spinEvent.target_index + spinEvent.stop_offset) * step;
+    const slices = sliceAngles(
+      spinEvent.slices?.map((s) => s.weight) ?? Array(spinEvent.total_options).fill(1),
+    );
+    const target = slices[spinEvent.target_index];
+    const targetSliceCenter = target.start + spinEvent.stop_offset * target.size;
 
     // Normalize current angle to [0, 2*PI)
     const currentMod = ((this.angle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
@@ -189,7 +194,7 @@ export class WheelRenderer {
     const startAngle = this.angle;
     const duration = spinEvent.duration_ms;
     const startTime = performance.now();
-    let lastSlice = this.getSliceIndexAtTop(this.angle, n);
+    let lastSlice = this.getSliceIndexAtTop(this.angle, slices);
 
     const frame = (now) => {
       const elapsed = now - startTime;
@@ -198,7 +203,7 @@ export class WheelRenderer {
       this.angle = startAngle + totalRotation * eased;
       this.draw();
 
-      const curSlice = this.getSliceIndexAtTop(this.angle, n);
+      const curSlice = this.getSliceIndexAtTop(this.angle, slices);
       if (curSlice !== lastSlice && t < 1) {
         lastSlice = curSlice;
         this.triggerPointerTick();

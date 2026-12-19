@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod engine;
 mod models;
 mod net;
 mod notifications;
@@ -101,7 +102,12 @@ async fn join_room(
 
 #[tauri::command]
 fn get_persisted_session() -> Option<PersistedSession> {
-    storage::load_session()
+    let mut session = storage::load_session();
+    // Other members' hidden suggestions and keys never reach the webview.
+    if let Some(PersistedSession::Host(host)) = session.as_mut() {
+        host.vault = Default::default();
+    }
+    session
 }
 
 #[tauri::command]

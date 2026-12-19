@@ -1,12 +1,10 @@
+use crate::engine::{sanitize_profile, Outcome, Room};
 use crate::models::{
-    ClientMsg, DiscoveredRoom, HistoryEntry, IpItem, NetworkInfo, PersistedClientSession,
-    PersistedHostSession, PersistedSession, RoomState, ServerMsg, SpinEvent, UserInfo, WheelOption,
+    ClientMsg, DiscoveredRoom, IpItem, NetworkInfo, PersistedClientSession, PersistedHostSession,
+    PersistedSession, RoomState, ServerMsg, SpinEvent, UserInfo, Vault,
 };
 use crate::storage;
-use chrono::Local;
 use futures_util::{SinkExt, StreamExt};
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::HashMap;
@@ -25,45 +23,6 @@ use uuid::Uuid;
 
 pub const DEFAULT_WS_PORT: u16 = 45454;
 pub const DISCOVERY_PORT: u16 = 45455;
-const SLICE_PALETTE_LEN: usize = 12;
-const MAX_NAME_CHARS: usize = 20;
-const MAX_BIO_CHARS: usize = 140;
-const MAX_AVATAR_BYTES: usize = 120 * 1024;
-const MAX_BANNER_BYTES: usize = 240 * 1024;
-
-fn sanitize_text(input: &str, max_chars: usize) -> String {
-    input
-        .replace("\r\n", "\n")
-        .trim()
-        .chars()
-        .take(max_chars)
-        .collect()
-}
-
-fn sanitize_image_data_url(input: &str, max_bytes: usize) -> String {
-    let trimmed = input.trim();
-    if trimmed.is_empty() || trimmed.len() > max_bytes {
-        return String::new();
-    }
-    let allowed = [
-        "data:image/jpeg;base64,",
-        "data:image/jpg;base64,",
-        "data:image/png;base64,",
-        "data:image/webp;base64,",
-    ];
-    let lower = trimmed.to_ascii_lowercase();
-    if let Some(prefix) = allowed.iter().find(|p| lower.starts_with(**p)) {
-        let rest = &trimmed[prefix.len()..];
-        if rest
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
-        {
-            return trimmed.to_string();
-        }
-    }
-    String::new()
-}
-
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -190,12 +149,111 @@ fn route_message(
     Ok(())
 }
 
-pub(crate) struct HostRuntime {
+/// Everything needed to change a hosted room and tell its members.
+/// Lock order is always `peers`, then `room`.
+#[derive(Clone)]
+struct Hub {
+    app: AppHandle,
+    room: Arc<Mutex<Room>>,
     peers: Arc<Mutex<Mailboxes>>,
-    room_id: String,
-    host_user_id: String,
-    state: Arc<Mutex<RoomState>>,
     tx: broadcast::Sender<String>,
+    room_id: String,
+    host_id: String,
+}
+
+impl Hub {
+    async fn act(&self, actor: &str, ip: Option<&str>, msg: ClientMsg) -> Result<(), String> {
+        let peers = self.peers.lock().await;
+        let mut room = self.room.lock().await;
+        if room.closed {
+            return Ok(());
+        }
+        let out = room.apply(actor, ip, msg, now_ms())?;
+        self.publish(&peers, &room, out);
+        Ok(())
+    }
+
+    async fn disconnect(&self, user_id: &str, explicit_leave: bool) {
+        let mut peers = self.peers.lock().await;
+        peers.remove(user_id);
+        let mut room = self.room.lock().await;
+        if room.closed {
+            return;
+        }
+        let out = room.disconnect(user_id, explicit_leave, now_ms());
+        self.publish(&peers, &room, out);
+    }
+
+    fn persist(&self, room: &Room) {
+        persist_host_state(&self.room_id, &self.host_id, &room.state, &room.vault);
+    }
+
+    // Each member's hidden data goes only to that member.
+    fn send_private(&self, peers: &Mailboxes, room: &Room) {
+        if room.state.decision.is_none() {
+            return;
+        }
+        let _ = self.app.emit("net_event", room.private_view(&self.host_id));
+        for (id, mailbox) in peers {
+            let _ = mailbox.try_send(room.private_view(id));
+        }
+    }
+
+    fn publish(&self, peers: &Mailboxes, room: &Room, out: Outcome) {
+        if out.persist {
+            self.persist(room);
+        }
+        emit_state(&self.app, &self.tx, room.state.clone());
+        self.send_private(peers, room);
+        if let Some(spin) = out.spin {
+            emit_server_msg(&self.app, &self.tx, ServerMsg::SpinStart { spin: spin.clone() });
+            self.finish_later(spin);
+        }
+        if let Some((token, delay_ms)) = out.countdown {
+            self.spin_later(token, delay_ms);
+        }
+    }
+
+    fn spin_later(&self, token: u64, delay_ms: u64) {
+        let hub = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            let peers = hub.peers.lock().await;
+            let mut room = hub.room.lock().await;
+            if let Some(out) = room.countdown_elapsed(token, now_ms()) {
+                hub.publish(&peers, &room, out);
+            }
+        });
+    }
+
+    fn finish_later(&self, spin: SpinEvent) {
+        let hub = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(spin.duration_ms + 80)).await;
+            let peers = hub.peers.lock().await;
+            let mut room = hub.room.lock().await;
+            if room.closed {
+                return;
+            }
+            let (entry, eliminated_id) = room.finish_spin(&spin, now_ms());
+            hub.persist(&room);
+            emit_server_msg(
+                &hub.app,
+                &hub.tx,
+                ServerMsg::SpinFinished {
+                    spin_id: spin.spin_id,
+                    entry,
+                    eliminated_id,
+                },
+            );
+            emit_state(&hub.app, &hub.tx, room.state.clone());
+            hub.send_private(&peers, &room);
+        });
+    }
+}
+
+pub(crate) struct HostRuntime {
+    hub: Hub,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -214,6 +272,7 @@ pub struct AppNetState {
     pub session: Mutex<ActiveSession>,
     pub discovered: Arc<Mutex<HashMap<String, DiscoveredRoom>>>,
     discovery_started: Mutex<bool>,
+    client_keys: Mutex<HashMap<String, String>>,
 }
 
 impl AppNetState {
@@ -222,6 +281,7 @@ impl AppNetState {
             session: Mutex::new(ActiveSession::None),
             discovered: Arc::new(Mutex::new(HashMap::new())),
             discovery_started: Mutex::new(false),
+            client_keys: Mutex::new(HashMap::new()),
         }
     }
 
@@ -311,6 +371,8 @@ impl AppNetState {
         let mut session = self.session.lock().await;
         match std::mem::replace(&mut *session, ActiveSession::None) {
             ActiveSession::Host(host) => {
+                // Late timers must not revive or persist a closed room.
+                host.hub.room.lock().await.closed = true;
                 for task in host.tasks {
                     task.abort();
                 }
@@ -358,6 +420,8 @@ impl AppNetState {
             }
         };
 
+        let [name, bio, avatar, banner] =
+            sanitize_profile(&user_name, &user_bio, &user_avatar, &user_banner);
         let initial_state = RoomState {
             room_id: room_id.clone(),
             room_name: clean_room,
@@ -369,20 +433,26 @@ impl AppNetState {
             offline_users: Vec::new(),
             users: vec![UserInfo {
                 id: host_user_id.clone(),
-                name: sanitize_text(&user_name, MAX_NAME_CHARS),
+                name,
                 color: user_color,
                 is_host: true,
-                bio: sanitize_text(&user_bio, MAX_BIO_CHARS),
-                avatar: sanitize_image_data_url(&user_avatar, MAX_AVATAR_BYTES),
-                banner: sanitize_image_data_url(&user_banner, MAX_BANNER_BYTES),
+                bio,
+                avatar,
+                banner,
                 status: user_status,
                 peer_ip: String::new(),
             }],
             options: Vec::new(),
             history: Vec::new(),
+            permissions: Default::default(),
+            rules: Default::default(),
+            wheel: Vec::new(),
+            repeat_relaxed: false,
+            undo: None,
+            decision: None,
         };
 
-        self.start_host_with_state(app, room_id, host_user_id, initial_state)
+        self.start_host_with_state(app, room_id, host_user_id, initial_state, Vault::default())
             .await
     }
 
@@ -394,7 +464,7 @@ impl AppNetState {
     ) -> Result<(RoomState, String), String> {
         let migrated = build_migrated_room_state(&previous_state, &new_host_id)?;
         let room_id = migrated.room_id.clone();
-        self.start_host_with_state(app, room_id, new_host_id, migrated)
+        self.start_host_with_state(app, room_id, new_host_id, migrated, Vault::default())
             .await
     }
 
@@ -404,8 +474,14 @@ impl AppNetState {
         saved: PersistedHostSession,
     ) -> Result<(RoomState, String), String> {
         let initial_state = storage::room_state_from_host_session(&saved);
-        self.start_host_with_state(app, saved.room_id, saved.host_user_id, initial_state)
-            .await
+        self.start_host_with_state(
+            app,
+            saved.room_id,
+            saved.host_user_id,
+            initial_state,
+            saved.vault,
+        )
+        .await
     }
 
     async fn start_host_with_state(
@@ -414,6 +490,7 @@ impl AppNetState {
         room_id: String,
         host_user_id: String,
         initial_state: RoomState,
+        vault: Vault,
     ) -> Result<(RoomState, String), String> {
         self.stop_session(false).await;
         self.ensure_discovery_listener(app.clone()).await;
@@ -424,18 +501,22 @@ impl AppNetState {
             .await
             .map_err(|e| format!("Port {} açılamadı: {}", port, e))?;
 
-        let state = Arc::new(Mutex::new(initial_state.clone()));
+        let room = Room::new(initial_state, vault, now_ms());
+        let initial_state = room.state.clone();
+        let first_vault = room.vault.clone();
         let (tx, _rx) = broadcast::channel::<String>(128);
         let mut tasks = Vec::new();
 
         // Broadcast server task
-        let peers = Arc::new(Mutex::new(Mailboxes::new()));
-        let accept_peers = peers.clone();
-        let accept_state = state.clone();
-        let accept_tx = tx.clone();
-        let accept_app = app.clone();
-        let accept_room_id = room_id.clone();
-        let accept_host_id = host_user_id.clone();
+        let hub = Hub {
+            app: app.clone(),
+            room: Arc::new(Mutex::new(room)),
+            peers: Arc::new(Mutex::new(Mailboxes::new())),
+            tx,
+            room_id: room_id.clone(),
+            host_id: host_user_id.clone(),
+        };
+        let accept_hub = hub.clone();
         tasks.push(tokio::spawn(async move {
             let mut connections = tokio::task::JoinSet::new();
             while let Ok((stream, peer)) = listener.accept().await {
@@ -444,14 +525,9 @@ impl AppNetState {
                     Ok(ws) => ws,
                     Err(_) => continue,
                 };
-                let conn_state = accept_state.clone();
-                let conn_tx = accept_tx.clone();
-                let mut conn_rx = accept_tx.subscribe();
-                let conn_app = accept_app.clone();
-                let conn_room_id = accept_room_id.clone();
-                let conn_host_id = accept_host_id.clone();
+                let hub = accept_hub.clone();
+                let mut conn_rx = hub.tx.subscribe();
 
-                let peers = accept_peers.clone();
                 while connections.try_join_next().is_some() {}
                 connections.spawn(async move {
                     let (mailbox, mut inbox) = mpsc::channel(128);
@@ -461,7 +537,7 @@ impl AppNetState {
 
                     // Send current state immediately
                     {
-                        let st = conn_state.lock().await.clone();
+                        let st = hub.room.lock().await.state.clone();
                         if let Ok(json) = serde_json::to_string(&ServerMsg::State { state: st }) {
                             let _ = write.send(Message::Text(json.into())).await;
                         }
@@ -473,30 +549,28 @@ impl AppNetState {
                                 match msg {
                                     Some(Ok(Message::Text(text))) => {
                                         if let Ok(client_msg) = serde_json::from_str::<ClientMsg>(&text) {
-                                            if let ClientMsg::Join { user_id: uid, .. } = &client_msg {
-                                                if user_id.is_some() || !register_peer(&mut *peers.lock().await, &conn_host_id, uid, mailbox.clone()) {
+                                            if let ClientMsg::Join { user_id: uid, key, .. } = &client_msg {
+                                                if user_id.is_some() {
+                                                    break;
+                                                }
+                                                let mut peers = hub.peers.lock().await;
+                                                if !hub.room.lock().await.authorize(uid, key)
+                                                    || !register_peer(&mut peers, &hub.host_id, uid, mailbox.clone())
+                                                {
                                                     break;
                                                 }
                                                 user_id = Some(uid.clone());
                                             }
                                             let Some(actor) = user_id.as_deref() else { break };
-                                            if let ClientMsg::DirectMessage { to, text } = client_msg {
-                                                let result = route_message(&*peers.lock().await, &conn_room_id, &conn_host_id, actor, to, text,
-                                                    |msg| { let _ = conn_app.emit("net_event", msg); });
-                                                if let Err(message) = result {
-                                                    let _ = mailbox.try_send(ServerMsg::Error { message });
-                                                }
-                                                continue;
+                                            let result = if let ClientMsg::DirectMessage { to, text } = client_msg {
+                                                route_message(&*hub.peers.lock().await, &hub.room_id, &hub.host_id, actor, to, text,
+                                                    |msg| { let _ = hub.app.emit("net_event", msg); })
+                                            } else {
+                                                hub.act(actor, Some(peer_ip.as_str()), client_msg).await
+                                            };
+                                            if let Err(message) = result {
+                                                let _ = mailbox.try_send(ServerMsg::Error { message });
                                             }
-                                            apply_action(
-                                                &conn_app,
-                                                &conn_state,
-                                                &conn_tx,
-                                                actor,
-                                                Some(peer_ip.as_str()),
-                                                Some((conn_room_id.as_str(), conn_host_id.as_str())),
-                                                client_msg,
-                                            ).await;
                                         }
                                     }
                                     Some(Ok(frame @ Message::Close(_))) => {
@@ -530,23 +604,14 @@ impl AppNetState {
                     }
 
                     if let Some(uid) = user_id {
-                        let mut peers = peers.lock().await;
-                        peers.remove(&uid);
-                        let mut st = conn_state.lock().await;
-                        st.disconnect(&uid, explicit_leave);
-                        let snapshot = st.clone();
-                        drop(st);
-                        if explicit_leave {
-                            persist_host_state(&conn_room_id, &conn_host_id, &snapshot);
-                        }
-                        emit_state(&conn_app, &conn_tx, snapshot);
+                        hub.disconnect(&uid, explicit_leave).await;
                     }
                 });
             }
         }));
 
         // UDP Beacon broadcaster & probe responder
-        let beacon_state = state.clone();
+        let beacon_state = hub.room.clone();
         let beacon_room_id = room_id.clone();
         tasks.push(tokio::spawn(async move {
             let sock = match bind_reusable_udp(0) {
@@ -563,7 +628,8 @@ impl AppNetState {
                     .radmin_ip
                     .or_else(|| net.all_ips.first().map(|i| i.ip.clone()))
                     .unwrap_or_default();
-                let st = beacon_state.lock().await;
+                let room = beacon_state.lock().await;
+                let st = &room.state;
                 let host_name = st
                     .users
                     .iter()
@@ -580,7 +646,7 @@ impl AppNetState {
                     user_count: st.users.len(),
                     option_count: st.options.len(),
                 };
-                drop(st);
+                drop(room);
                 if let Ok(json) = serde_json::to_string(&beacon) {
                     for t in &targets {
                         let _ = sock.send_to(json.as_bytes(), t).await;
@@ -591,7 +657,7 @@ impl AppNetState {
         }));
 
         // Respond immediately to discovery probes
-        let probe_state = state.clone();
+        let probe_state = hub.room.clone();
         let probe_room_id = room_id.clone();
         tasks.push(tokio::spawn(async move {
             let sock = match bind_reusable_udp(DISCOVERY_PORT) {
@@ -614,7 +680,8 @@ impl AppNetState {
                             .radmin_ip
                             .or_else(|| net.all_ips.first().map(|i| i.ip.clone()))
                             .unwrap_or_default();
-                        let st = probe_state.lock().await;
+                        let room = probe_state.lock().await;
+                        let st = &room.state;
                         let host_name = st
                             .users
                             .iter()
@@ -631,7 +698,7 @@ impl AppNetState {
                             user_count: st.users.len(),
                             option_count: st.options.len(),
                         };
-                        drop(st);
+                        drop(room);
                         if let Ok(json) = serde_json::to_string(&beacon) {
                             let reply_addr = SocketAddr::from((src.ip(), DISCOVERY_PORT));
                             let _ = sock.send_to(json.as_bytes(), reply_addr).await;
@@ -641,11 +708,7 @@ impl AppNetState {
             }
         }));
 
-        if let Some(persisted) =
-            storage::host_session_from_room_state(&room_id, &host_user_id, &initial_state)
-        {
-            let _ = storage::save_session(&PersistedSession::Host(persisted));
-        }
+        persist_host_state(&room_id, &host_user_id, &initial_state, &first_vault);
 
         let _ = app.emit(
             "net_event",
@@ -655,14 +718,7 @@ impl AppNetState {
         );
 
         let mut session = self.session.lock().await;
-        *session = ActiveSession::Host(HostRuntime {
-            peers,
-            room_id,
-            host_user_id: host_user_id.clone(),
-            state,
-            tx,
-            tasks,
-        });
+        *session = ActiveSession::Host(HostRuntime { hub, tasks });
 
         Ok((initial_state, host_user_id))
     }
@@ -704,14 +760,32 @@ impl AppNetState {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| Uuid::new_v4().to_string());
 
+        // Proves on rejoin that this is the same member, so hidden data stays private.
+        let key = self
+            .client_keys
+            .lock()
+            .await
+            .entry(user_id.clone())
+            .or_insert_with(|| match storage::load_session() {
+                Some(PersistedSession::Client(saved))
+                    if saved.user_id == user_id && !saved.key.is_empty() =>
+                {
+                    saved.key
+                }
+                _ => Uuid::new_v4().to_string(),
+            })
+            .clone();
+        let [name, bio, avatar, banner] =
+            sanitize_profile(&user_name, &user_bio, &user_avatar, &user_banner);
         let join_msg = ClientMsg::Join {
             user_id: user_id.clone(),
-            name: sanitize_text(&user_name, MAX_NAME_CHARS),
+            name,
             color: user_color,
-            bio: sanitize_text(&user_bio, MAX_BIO_CHARS),
-            avatar: sanitize_image_data_url(&user_avatar, MAX_AVATAR_BYTES),
-            banner: sanitize_image_data_url(&user_banner, MAX_BANNER_BYTES),
+            bio,
+            avatar,
+            banner,
             status: user_status,
+            key: key.clone(),
         };
         let join_json = serde_json::to_string(&join_msg).map_err(|e| e.to_string())?;
         write
@@ -765,6 +839,7 @@ impl AppNetState {
             host_ip: clean_ip.to_string(),
             port,
             user_id: user_id.clone(),
+            key,
         }));
 
         let mut session = self.session.lock().await;
@@ -777,13 +852,14 @@ impl AppNetState {
         let session = self.session.lock().await;
         match &*session {
             ActiveSession::Host(host) => {
-                let actor = host.host_user_id.clone();
+                let hub = host.hub.clone();
+                drop(session);
                 if let ClientMsg::DirectMessage { to, text } = msg {
                     return route_message(
-                        &*host.peers.lock().await,
-                        &host.room_id,
-                        &actor,
-                        &actor,
+                        &*hub.peers.lock().await,
+                        &hub.room_id,
+                        &hub.host_id,
+                        &hub.host_id,
                         to,
                         text,
                         |msg| {
@@ -791,21 +867,7 @@ impl AppNetState {
                         },
                     );
                 }
-                let room_id = host.room_id.clone();
-                let state = host.state.clone();
-                let tx = host.tx.clone();
-                drop(session);
-                apply_action(
-                    &app,
-                    &state,
-                    &tx,
-                    &actor,
-                    None,
-                    Some((room_id.as_str(), actor.as_str())),
-                    msg,
-                )
-                .await;
-                Ok(())
+                hub.act(&hub.host_id, None, msg).await
             }
             ActiveSession::Client(client) => {
                 let json = serde_json::to_string(&msg).map_err(|e| e.to_string())?;
@@ -841,17 +903,11 @@ fn emit_server_msg(app: &AppHandle, tx: &broadcast::Sender<String>, msg: ServerM
     }
 }
 
-fn next_color_index(options: &[WheelOption]) -> usize {
-    let last = options.last().map(|o| o.color_index).unwrap_or(usize::MAX);
-    let mut idx = options.len() % SLICE_PALETTE_LEN;
-    if idx == last {
-        idx = (idx + 1) % SLICE_PALETTE_LEN;
-    }
-    idx
-}
-
-fn persist_host_state(room_id: &str, host_user_id: &str, state: &RoomState) {
-    if let Some(persisted) = storage::host_session_from_room_state(room_id, host_user_id, state) {
+fn persist_host_state(room_id: &str, host_user_id: &str, state: &RoomState, vault: &Vault) {
+    if let Some(mut persisted) =
+        storage::host_session_from_room_state(room_id, host_user_id, state)
+    {
+        persisted.vault = vault.clone();
         let _ = storage::save_session(&PersistedSession::Host(persisted));
     }
 }
@@ -894,314 +950,28 @@ pub(crate) fn build_migrated_room_state(
         offline_users: prev.offline_except(clean_id),
         options: prev.options.clone(),
         history: prev.history.clone(),
+        permissions: prev.permissions,
+        rules: prev.rules,
+        wheel: prev.wheel.clone(),
+        repeat_relaxed: prev.repeat_relaxed,
+        undo: None,
+        // Secrets stayed on the old host, so tell members what was lost.
+        decision: prev.decision.clone().map(|mut decision| {
+            use crate::models::Phase;
+            if decision.phase == Phase::Suggest && decision.suggestion_count > 0 {
+                decision.notice = "Kurucu değişti; gizli öneriler sıfırlandı.".into();
+            } else if matches!(decision.phase, Phase::Veto | Phase::Countdown) {
+                decision.notice = "Kurucu değişti; vetolar sıfırlandı.".into();
+            }
+            decision
+        }),
     })
-}
-
-async fn apply_action(
-    app: &AppHandle,
-    state: &Arc<Mutex<RoomState>>,
-    tx: &broadcast::Sender<String>,
-    actor_id: &str,
-    actor_peer_ip: Option<&str>,
-    persist_meta: Option<(&str, &str)>,
-    msg: ClientMsg,
-) {
-    let mut spin_to_spawn: Option<(SpinEvent, bool)> = None;
-    let should_persist = !matches!(&msg, ClientMsg::SetStatus { .. } | ClientMsg::Spin);
-
-    {
-        let mut st = state.lock().await;
-        match msg {
-            ClientMsg::DirectMessage { .. } => return,
-            ClientMsg::Join {
-                user_id,
-                name,
-                color,
-                bio,
-                avatar,
-                banner,
-                status,
-            } => {
-                let clean = sanitize_text(&name, MAX_NAME_CHARS);
-                let clean = if clean.is_empty() {
-                    "Misafir".to_string()
-                } else {
-                    clean
-                };
-                let clean_bio = sanitize_text(&bio, MAX_BIO_CHARS);
-                let clean_avatar = sanitize_image_data_url(&avatar, MAX_AVATAR_BYTES);
-                let clean_banner = sanitize_image_data_url(&banner, MAX_BANNER_BYTES);
-                let clean_peer_ip = actor_peer_ip.unwrap_or_default().trim().to_string();
-                if let Some(u) = st.users.iter_mut().find(|u| u.id == user_id) {
-                    u.name = clean;
-                    u.color = color;
-                    u.bio = clean_bio;
-                    u.avatar = clean_avatar;
-                    u.banner = clean_banner;
-                    u.status = status;
-                    if !clean_peer_ip.is_empty() {
-                        u.peer_ip = clean_peer_ip;
-                    }
-                } else {
-                    st.join(UserInfo {
-                        id: user_id,
-                        name: clean,
-                        color,
-                        is_host: false,
-                        bio: clean_bio,
-                        avatar: clean_avatar,
-                        banner: clean_banner,
-                        status,
-                        peer_ip: clean_peer_ip,
-                    });
-                }
-            }
-            ClientMsg::SetStatus { status } => {
-                if let Some(user) = st.users.iter_mut().find(|u| u.id == actor_id) {
-                    user.status = status;
-                }
-            }
-            ClientMsg::UpdateProfile {
-                name,
-                color,
-                bio,
-                avatar,
-                banner,
-            } => {
-                let clean = sanitize_text(&name, MAX_NAME_CHARS);
-                if !clean.is_empty() {
-                    let clean_bio = sanitize_text(&bio, MAX_BIO_CHARS);
-                    let clean_avatar = sanitize_image_data_url(&avatar, MAX_AVATAR_BYTES);
-                    let clean_banner = sanitize_image_data_url(&banner, MAX_BANNER_BYTES);
-                    if let Some(u) = st.users.iter_mut().find(|u| u.id == actor_id) {
-                        u.name = clean.clone();
-                        u.color = color.clone();
-                        u.bio = clean_bio;
-                        u.avatar = clean_avatar;
-                        u.banner = clean_banner;
-                    }
-                    for opt in st.options.iter_mut() {
-                        if opt.author_id == actor_id {
-                            opt.author_name = clean.clone();
-                            opt.author_color = color.clone();
-                        }
-                    }
-                }
-            }
-            ClientMsg::AddOption { text } => {
-                if st.is_spinning || st.ready_mode {
-                    return;
-                }
-                let clean = text.trim().to_string();
-                if clean.is_empty() {
-                    return;
-                }
-                let (author_name, author_color) = st
-                    .users
-                    .iter()
-                    .find(|u| u.id == actor_id)
-                    .map(|u| (u.name.clone(), u.color.clone()))
-                    .unwrap_or_else(|| ("Oyuncu".to_string(), "#D96B27".to_string()));
-                let color_index = next_color_index(&st.options);
-                st.options.push(WheelOption {
-                    id: Uuid::new_v4().to_string(),
-                    text: clean,
-                    author_id: actor_id.to_string(),
-                    author_name,
-                    author_color,
-                    color_index,
-                });
-            }
-            ClientMsg::EditOption { id, text } => {
-                if st.is_spinning || st.ready_mode {
-                    return;
-                }
-                let clean = text.trim().to_string();
-                if clean.is_empty() {
-                    return;
-                }
-                if let Some(opt) = st.options.iter_mut().find(|o| o.id == id) {
-                    opt.text = clean;
-                }
-            }
-            ClientMsg::DeleteOption { id } => {
-                if st.is_spinning || st.ready_mode {
-                    return;
-                }
-                st.options.retain(|o| o.id != id);
-            }
-            ClientMsg::ClearOptions => {
-                if st.is_spinning || st.ready_mode {
-                    return;
-                }
-                st.options.clear();
-            }
-            ClientMsg::LoadOptions { items, replace } => {
-                if st.is_spinning || st.ready_mode {
-                    return;
-                }
-                if replace {
-                    st.options.clear();
-                }
-                let (author_name, author_color) = st
-                    .users
-                    .iter()
-                    .find(|u| u.id == actor_id)
-                    .map(|u| (u.name.clone(), u.color.clone()))
-                    .unwrap_or_else(|| ("Oyuncu".to_string(), "#D96B27".to_string()));
-                for item in items {
-                    let clean = item.trim().to_string();
-                    if clean.is_empty() {
-                        continue;
-                    }
-                    let color_index = next_color_index(&st.options);
-                    st.options.push(WheelOption {
-                        id: Uuid::new_v4().to_string(),
-                        text: clean,
-                        author_id: actor_id.to_string(),
-                        author_name: author_name.clone(),
-                        author_color: author_color.clone(),
-                        color_index,
-                    });
-                }
-            }
-            ClientMsg::SetEliminationMode { enabled } => {
-                st.elimination_mode = enabled;
-            }
-            ClientMsg::SetReadyMode { enabled } => {
-                if st.is_spinning {
-                    return;
-                }
-                if enabled && st.options.len() < 2 {
-                    let err = ServerMsg::Error {
-                        message: "Hazır moda geçmek için en az 2 seçenek ekleyin.".to_string(),
-                    };
-                    let _ = app.emit("net_event", err);
-                    return;
-                }
-                st.ready_mode = enabled;
-            }
-            ClientMsg::ClearHistory => {
-                st.history.clear();
-            }
-            ClientMsg::Spin => {
-                if st.is_spinning {
-                    return;
-                }
-                if !st.ready_mode {
-                    let err = ServerMsg::Error {
-                        message: "Çarkı çevirmek için önce hazır moda geçin.".to_string(),
-                    };
-                    let _ = app.emit("net_event", err);
-                    return;
-                }
-                if st.options.len() < 2 {
-                    let err = ServerMsg::Error {
-                        message: "Çarkı çevirmek için en az 2 seçenek ekleyin.".to_string(),
-                    };
-                    let _ = app.emit("net_event", err);
-                    return;
-                }
-                let mut rng = StdRng::from_entropy();
-                let target_index = rng.gen_range(0..st.options.len());
-                let extra_turns = rng.gen_range(6..=8);
-                let stop_offset = rng.gen_range(0.16..0.84);
-                let target = st.options[target_index].clone();
-                let spinner_name = st
-                    .users
-                    .iter()
-                    .find(|u| u.id == actor_id)
-                    .map(|u| u.name.clone())
-                    .unwrap_or_else(|| "Oyuncu".to_string());
-                let spin = SpinEvent {
-                    spin_id: Uuid::new_v4().to_string(),
-                    target_index,
-                    target_option_id: target.id,
-                    target_text: target.text,
-                    author_name: target.author_name,
-                    author_color: target.author_color,
-                    spinner_name,
-                    extra_turns,
-                    duration_ms: 4800,
-                    stop_offset,
-                    total_options: st.options.len(),
-                };
-                st.is_spinning = true;
-                spin_to_spawn = Some((spin, st.elimination_mode));
-            }
-        }
-
-        let snapshot = st.clone();
-        drop(st);
-        if should_persist {
-            if let Some((room_id, host_user_id)) = persist_meta {
-                persist_host_state(room_id, host_user_id, &snapshot);
-            }
-        }
-        emit_state(app, tx, snapshot);
-    }
-
-    if let Some((spin, elim_mode)) = spin_to_spawn {
-        emit_server_msg(app, tx, ServerMsg::SpinStart { spin: spin.clone() });
-
-        let done_app = app.clone();
-        let done_state = state.clone();
-        let done_tx = tx.clone();
-        let done_persist = persist_meta.map(|(r, h)| (r.to_string(), h.to_string()));
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(spin.duration_ms + 80)).await;
-            let entry = HistoryEntry {
-                id: Uuid::new_v4().to_string(),
-                text: spin.target_text.clone(),
-                author_name: spin.author_name.clone(),
-                author_color: spin.author_color.clone(),
-                spinner_name: spin.spinner_name.clone(),
-                timestamp: Local::now().format("%H:%M").to_string(),
-            };
-            let mut st = done_state.lock().await;
-            st.is_spinning = false;
-            st.history.insert(0, entry.clone());
-            if st.history.len() > 60 {
-                st.history.truncate(60);
-            }
-            let eliminated_id = if elim_mode {
-                let before = st.options.len();
-                st.options.retain(|o| o.id != spin.target_option_id);
-                if st.options.len() < before {
-                    if st.options.len() < 2 {
-                        st.ready_mode = false;
-                    }
-                    Some(spin.target_option_id.clone())
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            let snapshot = st.clone();
-            drop(st);
-
-            if let Some((room_id, host_user_id)) = done_persist {
-                persist_host_state(&room_id, &host_user_id, &snapshot);
-            }
-
-            emit_server_msg(
-                &done_app,
-                &done_tx,
-                ServerMsg::SpinFinished {
-                    spin_id: spin.spin_id,
-                    entry,
-                    eliminated_id,
-                },
-            );
-            emit_state(&done_app, &done_tx, snapshot);
-        });
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{HistoryEntry, WheelOption};
 
     #[test]
     fn private_routes_exclude_other_peers_and_reject_duplicate_ids() {
@@ -1282,6 +1052,7 @@ mod tests {
                     author_name: "Kurucu".to_string(),
                     author_color: "#d96b27".to_string(),
                     color_index: 0,
+                    ..Default::default()
                 },
                 WheelOption {
                     id: "opt-2".to_string(),
@@ -1290,9 +1061,17 @@ mod tests {
                     author_name: "Burak".to_string(),
                     author_color: "#3f7d58".to_string(),
                     color_index: 1,
+                    ..Default::default()
                 },
             ],
+            permissions: Default::default(),
+            rules: Default::default(),
+            wheel: Vec::new(),
+            repeat_relaxed: false,
+            undo: None,
+            decision: None,
             history: vec![HistoryEntry {
+                at_ms: 0,
                 id: "hist-1".to_string(),
                 text: "Minecraft".to_string(),
                 author_name: "Cem".to_string(),
@@ -1413,7 +1192,7 @@ mod tests {
                             msg = read.next() => {
                                 match msg {
                                     Some(Ok(Message::Text(text))) => {
-                                        if let Ok(ClientMsg::Join { user_id, name, color, bio, avatar, banner, status }) = serde_json::from_str::<ClientMsg>(&text) {
+                                        if let Ok(ClientMsg::Join { user_id, name, color, bio, avatar, banner, status, .. }) = serde_json::from_str::<ClientMsg>(&text) {
                                             let mut st = conn_state.lock().await;
                                             if !st.users.iter().any(|u| u.id == user_id) {
                                                 st.users.push(UserInfo {
@@ -1462,6 +1241,7 @@ mod tests {
             avatar: String::new(),
             banner: String::new(),
             status: Default::default(),
+            key: String::new(),
         })
         .unwrap();
         b_write.send(Message::Text(join_b.into())).await.unwrap();
@@ -1476,6 +1256,7 @@ mod tests {
             avatar: String::new(),
             banner: String::new(),
             status: Default::default(),
+            key: String::new(),
         })
         .unwrap();
         c_write.send(Message::Text(join_c.into())).await.unwrap();

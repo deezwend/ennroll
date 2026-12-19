@@ -80,6 +80,12 @@ pub fn room_state_from_host_session(host: &PersistedHostSession) -> RoomState {
         offline_users: host.offline_users.clone(),
         options: host.options.clone(),
         history: host.history.clone(),
+        permissions: host.permissions,
+        rules: host.rules,
+        wheel: Vec::new(),
+        repeat_relaxed: false,
+        undo: None,
+        decision: host.decision.clone(),
     }
 }
 
@@ -103,6 +109,10 @@ pub fn host_session_from_room_state(
         options: state.options.clone(),
         history: state.history.clone(),
         offline_users: state.offline_except(&host_user.id),
+        permissions: state.permissions,
+        rules: state.rules,
+        decision: state.decision.clone(),
+        vault: Default::default(),
         host_user,
     })
 }
@@ -221,6 +231,7 @@ mod tests {
                     author_name: "Deniz".to_string(),
                     author_color: "#d96b27".to_string(),
                     color_index: 0,
+                    ..Default::default()
                 },
                 WheelOption {
                     id: "opt-2".to_string(),
@@ -229,9 +240,15 @@ mod tests {
                     author_name: "Deniz".to_string(),
                     author_color: "#d96b27".to_string(),
                     color_index: 1,
+                    ..Default::default()
                 },
             ],
+            permissions: Default::default(),
+            rules: Default::default(),
+            decision: None,
+            vault: Default::default(),
             history: vec![HistoryEntry {
+                at_ms: 0,
                 id: "hist-1".to_string(),
                 text: "CS2".to_string(),
                 author_name: "Deniz".to_string(),
@@ -278,6 +295,7 @@ mod tests {
             host_ip: "26.10.20.30".to_string(),
             port: 45454,
             user_id: "friend-uuid".to_string(),
+            key: "rejoin-key".to_string(),
         });
 
         save_session_to(&path, &saved).expect("save client session");

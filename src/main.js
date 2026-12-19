@@ -1,3 +1,7 @@
+import { createShelf, packList, copyName } from './shared-lists.js';
+import { createDecision } from './decision.js';
+import { canTouch, roomControls, wheelOptions } from './rules.js';
+import { initExtras } from './extras.js';
 import { initControls, setChoices, colorButton, textField } from './controls.js';
 import { invoke } from '@tauri-apps/api/core';
 import { createChat } from './chat.js';
@@ -716,7 +720,7 @@ function ensureNickname() {
 function readPort(field) {
   const port = Number(field.value || 45454);
   if (Number.isInteger(port) && port >= 1024 && port <= 65535) return port;
-  showToast('Port 1024 ile 65535 aras�nda olmal�.', true);
+  showToast('Port 1024 ile 65535 arasında olmalı.', true);
   field.select();
   return null;
 }
@@ -835,9 +839,12 @@ function enterRoomView() {
 }
 
 function resetLocalRoomUi() {
+  shelf.sync(null);
+  decision.reset();
   chat.reset();
   presenceTracker.reset();
   appState.roomState = null;
+  extras.update(null);
   appState.myUserId = null;
   appState.activeSpin = null;
   appState.localSpinAnimating = false;
@@ -1048,6 +1055,7 @@ function applyRoomState(state) {
   }
 
   appState.roomState = state;
+  shelf.sync(state.room_id);
   els.roomTitle.textContent = state.room_name;
   els.eliminationToggle.checked = Boolean(state.elimination_mode);
   els.optionsCount.textContent = String(state.options.length);
@@ -1057,13 +1065,16 @@ function applyRoomState(state) {
   const isSpinning = Boolean(state.is_spinning || appState.localSpinAnimating);
   const readyMode = Boolean(state.ready_mode);
   const optionsLocked = isSpinning || readyMode;
-  const canSpin = !isSpinning && readyMode && state.options.length >= 2;
+  const access = roomControls(state, appState.myUserId);
+  const canSpin = !isSpinning && readyMode && access.spin && !access.deciding && access.enabled >= 2;
 
-  els.readyModeBtn.disabled = isSpinning || (!readyMode && state.options.length < 2);
+  els.readyModeBtn.disabled = isSpinning || access.deciding || !access.spin || (!readyMode && access.enabled < 2);
   els.readyModeBtn.textContent = readyMode ? 'Düzenlemeye Dön' : 'Hazır Moda Geç';
   els.readyModeBtn.classList.toggle('btn-green', !readyMode);
   els.readyModeBtn.classList.toggle('btn-outline', readyMode);
-  els.readyModeBtn.dataset.tip = !readyMode && state.options.length < 2 ? 'En az 2 seçenek ekleyin' : '';
+  els.readyModeBtn.dataset.tip = !access.spin
+    ? 'Oda kurucusunun izni gerekli'
+    : !readyMode && access.enabled < 2 ? 'En az 2 açık seçenek gerekli' : '';
 
   els.spinBtn.disabled = !canSpin;
   els.spinBtn.dataset.tip = !readyMode ? 'Önce hazır moda geçin' : '';
@@ -1071,23 +1082,37 @@ function applyRoomState(state) {
   els.wheelCenterBtn.textContent = readyMode ? 'ÇEVİR' : 'KİLİTLİ';
   els.wheelCenterBtn.dataset.tip = !readyMode ? 'Önce hazır moda geçin' : '';
 
-  els.optionInput.disabled = optionsLocked;
-  els.addOptionBtn.disabled = optionsLocked;
-  els.clearOptionsBtn.disabled = optionsLocked || state.options.length === 0;
+  els.eliminationToggle.disabled = access.deciding || !access.settings;
+  els.clearHistoryBtn.disabled = !access.settings || state.history.length === 0;
+  els.optionInput.disabled = optionsLocked || !access.add;
+  els.addOptionBtn.disabled = optionsLocked || !access.add;
+  els.clearOptionsBtn.disabled = optionsLocked || !access.manage || state.options.length === 0;
   els.optionsLockNote.classList.toggle('hidden', !readyMode);
   if (optionsLocked) {
     appState.editingOptionId = null;
   }
 
   if (!appState.localSpinAnimating) {
-    wheel.setOptions(state.options);
+    wheel.emptyLabel = state.decision ? 'Gizli Öneriler' : 'Seçenek Ekle';
+    wheel.setOptions(wheelOptions(state.options, state.wheel));
   }
 
   renderUsers();
   renderOptions(state.options, optionsLocked);
   renderSavedLists();
   renderHistory(state.history);
+  extras.update(state);
+  decision.render();
 }
+
+const decision = createDecision({
+  state: appState,
+  send: sendAction,
+  openPane: () => {
+    switchTab('options');
+    setSideExpanded(true);
+  },
+});
 
 const chat = createChat({
   state: appState,
@@ -1154,9 +1179,14 @@ function renderOptions(options, locked) {
     return;
   }
 
+  const access = roomControls(appState.roomState, appState.myUserId);
+  const onWheel = new Set(wheelOptions(options, appState.roomState?.wheel).map((o) => o.id));
+
   options.forEach((opt) => {
     const li = document.createElement('li');
     li.className = 'option-item';
+    li.classList.toggle('is-off', Boolean(opt.disabled));
+    const mayTouch = canTouch(access, opt, appState.myUserId);
 
     const dot = document.createElement('span');
     dot.className = 'option-slice-dot';
@@ -1207,6 +1237,12 @@ function renderOptions(options, locked) {
       const authorLabel = document.createElement('span');
       authorLabel.textContent = opt.author_name;
       author.append(sq, authorLabel);
+      if (opt.disabled || !onWheel.has(opt.id)) {
+        const note = document.createElement('span');
+        note.className = 'option-state';
+        note.textContent = opt.disabled ? '· Kapalı' : '· Tekrar beklemede';
+        author.append(note);
+      }
 
       body.append(title, author);
     }
@@ -1218,7 +1254,7 @@ function renderOptions(options, locked) {
     editBtn.type = 'button';
     editBtn.className = 'icon-btn';
     editBtn.textContent = 'Düzenle';
-    editBtn.disabled = locked;
+    editBtn.disabled = locked || !mayTouch;
     editBtn.addEventListener('click', () => {
       appState.editingOptionId = opt.id;
       renderOptions(appState.roomState.options, locked);
@@ -1228,12 +1264,22 @@ function renderOptions(options, locked) {
     delBtn.type = 'button';
     delBtn.className = 'icon-btn del';
     delBtn.textContent = 'Sil';
-    delBtn.disabled = locked;
+    delBtn.disabled = locked || !mayTouch;
     delBtn.addEventListener('click', () => {
       sendAction({ type: 'delete_option', id: opt.id });
     });
 
-    actions.append(editBtn, delBtn);
+    const offBtn = document.createElement('button');
+    offBtn.type = 'button';
+    offBtn.className = 'icon-btn';
+    offBtn.textContent = opt.disabled ? 'Aç' : 'Kapat';
+    offBtn.dataset.tip = opt.disabled ? 'Çarka geri koy' : 'Geçici olarak çarktan çıkar';
+    offBtn.disabled = locked || !mayTouch;
+    offBtn.addEventListener('click', () => {
+      sendAction({ type: 'toggle_option', id: opt.id, disabled: !opt.disabled });
+    });
+
+    actions.append(offBtn, editBtn, delBtn);
     li.append(dot, body, actions);
     els.optionsList.appendChild(li);
   });
@@ -1297,9 +1343,28 @@ async function loadSavedLists() {
   }
 }
 
+const shelf = createShelf();
+
+async function shareWithRoom(content) {
+  const room = appState.roomState;
+  const recipients = room?.users.filter(u => u.id !== appState.myUserId && u.status !== 'offline');
+  if (!recipients?.length) return showToast('Odada paylaşabileceğiniz başka oyuncu yok.', true);
+  try {
+    const parts = typeof content === 'string' ? [content] : packList(content);
+    if (parts.some(text => [...text].length > 1000)) throw Error('Mesaj 1000 karakteri aşıyor.');
+    for (const {id: to} of recipients) {
+      for (const text of parts) {
+        if (appState.roomState?.room_id !== room.room_id) return;
+        await invoke('send_action', { action: { type: 'direct_message', to, text } });
+      }
+    }
+    showToast('Paylaşım gönderildi.');
+  } catch (err) { showToast(String(err), true); }
+}
+
 function renderSavedLists() {
   els.savedListsContainer.innerHTML = '';
-  if (appState.savedLists.length === 0) {
+  if (!appState.savedLists.length && !shelf.lists.length) {
     const empty = document.createElement('div');
     empty.className = 'empty-box';
     empty.textContent = 'Kayıtlı liste yok.';
@@ -1307,7 +1372,7 @@ function renderSavedLists() {
     return;
   }
 
-  appState.savedLists.forEach((list) => {
+  [...shelf.lists, ...appState.savedLists].forEach((list) => {
     const card = document.createElement('div');
     card.className = 'saved-list-card';
 
@@ -1316,7 +1381,7 @@ function renderSavedLists() {
 
     const name = document.createElement('span');
     name.className = 'saved-list-name';
-    name.textContent = list.name;
+    name.textContent = list.owner ? list.name + ' · ' + list.sharedBy : list.name;
 
     const count = document.createElement('span');
     count.className = 'saved-list-count';
@@ -1342,7 +1407,8 @@ function renderSavedLists() {
     loadBtn.type = 'button';
     loadBtn.className = 'btn btn-primary btn-xs';
     loadBtn.textContent = 'Yükle';
-    loadBtn.disabled = optionsLocked;
+    const access = roomControls(appState.roomState, appState.myUserId);
+    loadBtn.disabled = optionsLocked || access.deciding || !access.manage;
     loadBtn.addEventListener('click', () => {
       sendAction({ type: 'load_options', items: list.items, replace: true });
       switchTab('options');
@@ -1353,7 +1419,7 @@ function renderSavedLists() {
     appendBtn.type = 'button';
     appendBtn.className = 'btn btn-outline btn-xs';
     appendBtn.textContent = '+ Ekle';
-    appendBtn.disabled = optionsLocked;
+    appendBtn.disabled = optionsLocked || access.deciding || !access.add;
     appendBtn.addEventListener('click', () => {
       sendAction({ type: 'load_options', items: list.items, replace: false });
       switchTab('options');
@@ -1373,7 +1439,21 @@ function renderSavedLists() {
       }
     });
 
-    actions.append(loadBtn, appendBtn, delBtn);
+    const shareBtn = document.createElement('button');
+    shareBtn.type = 'button';
+    shareBtn.className = 'btn btn-outline btn-xs';
+    shareBtn.textContent = list.owner ? 'Kopyasını kaydet' : 'Odayla paylaş';
+    shareBtn.onclick = async () => {
+      if (!list.owner) return shareWithRoom(list);
+      try {
+        const name = copyName(list.name, appState.savedLists);
+        appState.savedLists = await invoke('save_list', { name, items: list.items });
+        renderSavedLists();
+        showToast(name + ' kaydedildi.');
+      } catch (err) { showToast(String(err), true); }
+    };
+    actions.append(loadBtn, appendBtn, shareBtn);
+    if (!list.owner) actions.append(delBtn);
     card.append(top, preview, actions);
     els.savedListsContainer.appendChild(card);
   });
@@ -1391,10 +1471,9 @@ function switchTab(tabName) {
 function openWinnerModal(spin, wasAutoEliminated) {
   appState.lastSpinResult = { spin, wasAutoEliminated };
 
-  const sliceColor =
-    appState.roomState && appState.roomState.options[spin.target_index]
-      ? SLICE_COLORS[appState.roomState.options[spin.target_index].color_index % SLICE_COLORS.length]
-      : SLICE_COLORS[spin.target_index % SLICE_COLORS.length];
+  const target = appState.roomState?.options.find((o) => o.id === spin.target_option_id);
+  const sliceColor = SLICE_COLORS[(target?.color_index ?? spin.target_index) % SLICE_COLORS.length];
+  const access = roomControls(appState.roomState, appState.myUserId);
 
   els.winnerColorBar.style.background = sliceColor;
   els.winnerText.textContent = spin.target_text;
@@ -1416,13 +1495,11 @@ function openWinnerModal(spin, wasAutoEliminated) {
     els.winnerEliminateBtn.classList.add('hidden');
   } else {
     els.winnerEliminatedNote.classList.add('hidden');
-    const stillExists =
-      appState.roomState &&
-      appState.roomState.options.some((o) => o.id === spin.target_option_id);
-    els.winnerEliminateBtn.classList.toggle('hidden', !stillExists || readyMode);
+    const removable = target && canTouch(access, target, appState.myUserId);
+    els.winnerEliminateBtn.classList.toggle('hidden', !removable || readyMode);
   }
 
-  const canRespin = readyMode && appState.roomState && appState.roomState.options.length >= 2;
+  const canRespin = readyMode && access.spin && access.enabled >= 2;
   els.winnerRespinBtn.disabled = !canRespin;
 
   els.winnerModal.classList.remove('hidden');
@@ -1435,6 +1512,12 @@ function closeWinnerModal() {
 // Event bindings
 els.joinIp.value = appState.lastJoinIp;
 initControls(showToast);
+const extras = initExtras({
+  sendAction: action => invoke('send_action', { action }),
+  getState: () => appState.roomState, getUserId: () => appState.myUserId,
+  getLists: () => appState.savedLists, toast: showToast, closeWinner: closeWinnerModal,
+  share: shareWithRoom,
+});
 els.joinPort.value = appState.lastJoinPort;
 const setIdle = initStatusMenu(appState.presence, status => {
   if (!appState.roomState) return;
@@ -1717,8 +1800,15 @@ listen('net_event', (event) => {
 
   if (msg.type === 'state') {
     applyRoomState(msg.state);
+  } else if (msg.type === 'private') {
+    decision.receive(msg);
   } else if (msg.type === 'direct_message') {
-    chat.receive(msg);
+    const received = shelf.receive(msg, appState.myUserId, appState.roomState?.users || []);
+    if (!received) chat.receive(msg);
+    else if (received !== true) {
+      renderSavedLists();
+      showToast(received.sharedBy + ' bir liste paylaştı. Listeler sekmesinden açabilirsiniz.');
+    }
   } else if (msg.type === 'spin_start') {
     const spin = msg.spin;
     closeWinnerModal();
@@ -1729,6 +1819,7 @@ listen('net_event', (event) => {
     els.spinBtn.disabled = true;
     els.wheelCenterBtn.disabled = true;
 
+    wheel.setOptions(wheelOptions(appState.roomState?.options, spin.slices));
     wheel.spinTo(spin, () => {
       appState.localSpinAnimating = false;
       els.spinStatusBar.classList.add('hidden');
@@ -1739,7 +1830,11 @@ listen('net_event', (event) => {
     appState.localSpinAnimating = false;
     els.spinStatusBar.classList.add('hidden');
     if (appState.activeSpin && appState.activeSpin.spin_id === msg.spin_id) {
-      openWinnerModal(appState.activeSpin, Boolean(msg.eliminated_id));
+      // Joint decision shows and votes on the result in its own panel.
+      if (!appState.roomState?.decision) {
+        openWinnerModal(appState.activeSpin, Boolean(msg.eliminated_id));
+        extras.onWinner(msg.entry);
+      }
       appState.activeSpin = null;
     }
   } else if (msg.type === 'error') {

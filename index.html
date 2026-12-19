@@ -126,6 +126,7 @@
 
         <div class="topbar-actions">
           <button type="button" class="btn btn-outline btn-sm status-trigger" popovertarget="status-menu"></button>
+          <button id="room-rules-btn" class="btn btn-outline btn-sm" type="button" aria-haspopup="dialog" aria-controls="rules-modal">Kurallar</button>
           <button id="room-profile-btn" class="btn btn-outline btn-sm" type="button" data-tip="Profili Düzenle">Profil</button>
           <button id="room-settings-btn" class="btn btn-outline btn-sm" type="button" aria-haspopup="dialog" aria-controls="settings-modal">Ayarlar</button>
           <button id="room-mute-btn" class="btn btn-outline btn-sm" type="button">Ses Açık</button>
@@ -216,10 +217,35 @@
 
             <div class="pane-toolbar">
               <span class="toolbar-label" id="options-summary">0 seçenek</span>
-              <button id="clear-options-btn" class="btn btn-outline btn-xs" type="button">Tümünü Sil</button>
+              <div class="pane-buttons">
+                <button id="decision-open-btn" class="btn btn-outline btn-xs" type="button" aria-haspopup="dialog">Ortak Karar</button>
+                <button id="clear-options-btn" class="btn btn-outline btn-xs" type="button">Tümünü Sil</button>
+              </div>
             </div>
 
+            <div id="options-undo" class="undo-bar hidden"><span></span><button type="button" class="btn btn-outline btn-xs">Geri Al</button></div>
             <ul id="options-list" class="options-list"></ul>
+
+            <div id="decision-pane" class="pane-stack hidden">
+              <div class="decision-head">
+                <strong id="decision-title"></strong>
+                <span id="decision-round" class="meta-chip"></span>
+              </div>
+              <p id="decision-hint" class="decision-hint"></p>
+              <p id="decision-notice" class="lock-note hidden" role="status"></p>
+              <div id="decision-result" class="decision-result hidden">
+                <strong id="decision-result-text"></strong>
+                <span id="decision-result-author" class="decision-hint"></span>
+              </div>
+              <form autocomplete="off" novalidate id="decision-form" class="add-form">
+                <input autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" id="decision-input" type="text" maxlength="48" placeholder="Gizli önerin..." />
+                <button class="btn btn-primary" type="submit">Öner</button>
+              </form>
+              <ul id="decision-list" class="options-list"></ul>
+              <p id="decision-waiting" class="decision-hint"></p>
+              <div id="decision-actions" class="decision-actions"></div>
+              <div id="decision-host-actions" class="decision-actions"></div>
+            </div>
           </div>
 
           <!-- SAVED LISTS TAB -->
@@ -238,6 +264,7 @@
               <span class="toolbar-label">Sonuçlar</span>
               <button id="clear-history-btn" class="btn btn-outline btn-xs" type="button">Temizle</button>
             </div>
+            <div id="history-undo" class="undo-bar hidden"><span></span><button type="button" class="btn btn-outline btn-xs">Geri Al</button></div>
             <ul id="history-list" class="history-list"></ul>
           </div>
         </aside>
@@ -262,6 +289,17 @@
             <button id="winner-close-btn" class="btn btn-outline" type="button">Kapat</button>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- ROOM RULES MODAL -->
+    <div id="rules-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="rules-modal-title">
+      <div class="modal-card theme-modal-card">
+        <div class="theme-modal-header">
+          <h2 id="rules-modal-title">Oda Kuralları</h2>
+          <button id="rules-close-btn" class="btn btn-outline btn-sm" type="button">Kapat</button>
+        </div>
+        <div id="rules-body" class="theme-modal-body"></div>
       </div>
     </div>
 
