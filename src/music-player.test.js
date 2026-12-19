@@ -12,7 +12,7 @@ function createFakeStorage() {
   };
 }
 
-function createFakeAudio() {
+function createFakeAudio({ emitErrorOnClear = false } = {}) {
   const listeners = new Map();
   return {
     src: '',
@@ -29,9 +29,14 @@ function createFakeAudio() {
       listeners.get(event).push(fn);
     },
     removeAttribute(attr) {
-      if (attr === 'src') this.src = '';
+      if (attr === 'src') {
+        this.src = '';
+        if (emitErrorOnClear) this.emit('error');
+      }
     },
-    load() {},
+    load() {
+      if (emitErrorOnClear && !this.src) this.emit('error');
+    },
     play() {
       this.playCalls += 1;
       this.paused = false;
@@ -47,56 +52,8 @@ function createFakeAudio() {
   };
 }
 
-function createFakeIframe() {
-  const attrs = new Map();
-  const listeners = new Map();
-  const posted = [];
-  const contentWindow = {
-    postMessage(msg, targetOrigin) {
-      posted.push({ msg, targetOrigin });
-    },
-  };
-  return {
-    src: '',
-    style: {},
-    attrs,
-    posted,
-    contentWindow,
-    setAttribute(name, value) {
-      attrs.set(name, String(value));
-    },
-    getAttribute(name) {
-      return attrs.get(name) ?? null;
-    },
-    addEventListener(event, fn) {
-      if (!listeners.has(event)) listeners.set(event, []);
-      listeners.get(event).push(fn);
-    },
-    emit(event) {
-      for (const fn of listeners.get(event) || []) fn();
-    },
-  };
-}
-
-function createFakeContainer() {
-  const children = [];
-  return {
-    hidden: true,
-    children,
-    innerHTML: '',
-    replaceChildren(...nodes) {
-      children.length = 0;
-      children.push(...nodes);
-    },
-    appendChild(node) {
-      children.push(node);
-    },
-  };
-}
-
-function setupEnv(t, { initialVolume } = {}) {
+function setupEnv(t, { initialVolume, emitErrorOnClear = false } = {}) {
   const prevDoc = globalThis.document;
-  const prevWin = globalThis.window;
   const prevURL = globalThis.URL;
   const prevStorage = globalThis.localStorage;
   const prevSetTimeout = globalThis.setTimeout;
@@ -108,9 +65,6 @@ function setupEnv(t, { initialVolume } = {}) {
   }
 
   const audioElements = [];
-  const iframeElements = [];
-  const container = createFakeContainer();
-  const messageListeners = new Set();
   const createdUrls = [];
   const revokedUrls = [];
   let urlSeq = 1;
@@ -122,31 +76,11 @@ function setupEnv(t, { initialVolume } = {}) {
   globalThis.document = {
     createElement(tag) {
       if (tag === 'audio') {
-        const el = createFakeAudio();
+        const el = createFakeAudio({ emitErrorOnClear });
         audioElements.push(el);
         return el;
       }
-      if (tag === 'iframe') {
-        const el = createFakeIframe();
-        iframeElements.push(el);
-        return el;
-      }
       throw new Error(`Unexpected tag: ${tag}`);
-    },
-    getElementById(id) {
-      if (id === 'music-youtube') return container;
-      return null;
-    },
-  };
-  globalThis.window = {
-    addEventListener(type, fn) {
-      if (type === 'message') messageListeners.add(fn);
-    },
-    removeEventListener(type, fn) {
-      if (type === 'message') messageListeners.delete(fn);
-    },
-    dispatchMessage(event) {
-      for (const fn of [...messageListeners]) fn(event);
     },
   };
   globalThis.URL = {
@@ -171,8 +105,6 @@ function setupEnv(t, { initialVolume } = {}) {
   t.after(() => {
     if (prevDoc === undefined) delete globalThis.document;
     else globalThis.document = prevDoc;
-    if (prevWin === undefined) delete globalThis.window;
-    else globalThis.window = prevWin;
     if (prevURL === undefined) delete globalThis.URL;
     else globalThis.URL = prevURL;
     if (prevStorage === undefined) delete globalThis.localStorage;
@@ -191,14 +123,10 @@ function setupEnv(t, { initialVolume } = {}) {
   return {
     storage,
     audioElements,
-    iframeElements,
-    container,
-    messageListeners,
     createdUrls,
     revokedUrls,
     timers,
     flushTimers,
-    dispatchMessage: event => globalThis.window.dispatchMessage(event),
   };
 }
 
@@ -255,21 +183,25 @@ test('ignores channels user has not joined and stops on leave', async t => {
     now: () => 1000,
   });
 
+  assert.equal(player.status(), 'idle');
   player.update(makeRoom({ members: ['other'] }), 'me');
   await flushMicrotasks();
   assert.deepEqual(fetched, []);
   assert.equal(player.position(), 0);
-  assert.equal(env.container.hidden, true);
+  assert.equal(player.status(), 'idle');
 
   player.update(makeRoom({ members: ['me'] }), 'me');
+  assert.equal(player.status(), 'loading');
   await flushMicrotasks();
   assert.deepEqual(fetched, ['t1']);
   assert.equal(env.audioElements[0].paused, false);
+  assert.equal(player.status(), 'ready');
 
   player.update(makeRoom({ members: ['other'] }), 'me');
   assert.equal(env.audioElements[0].paused, true);
   assert.equal(env.revokedUrls.length, 1);
   assert.equal(player.position(), 0);
+  assert.equal(player.status(), 'idle');
 });
 
 test('syncs audio position and corrects drift only past threshold', async t => {
@@ -319,15 +251,116 @@ test('syncs audio position and corrects drift only past threshold', async t => {
   assert.equal(audio.paused, true);
 });
 
-test('protects against stale async getBlob races on track switch and reset', async t => {
+test('plays yt: tracks as local audio and sends ended once', async t => {
   const env = setupEnv(t);
-  const resolvers = new Map();
+  const sent = [];
+  const fetched = [];
   const player = createPlayer({
-    send: async () => {},
+    send: async msg => sent.push(msg),
     toast: () => {},
+    getBlob: async id => {
+      fetched.push(id);
+      return { id };
+    },
+    now: () => 1000,
+  });
+
+  player.update(
+    makeRoom({
+      channelId: 'ch-yt',
+      queue: ['yt:dQw4w9WgXcQ'],
+      updated_ms: 5678,
+      library: [{ id: 'yt:dQw4w9WgXcQ', title: 'YT', artist: '', duration_ms: 212000, added_by: 'me' }],
+    }),
+    'me'
+  );
+  assert.equal(player.status(), 'loading');
+  await flushMicrotasks();
+
+  assert.deepEqual(fetched, ['yt:dQw4w9WgXcQ']);
+  assert.equal(player.status(), 'ready');
+  assert.equal(env.audioElements[0].paused, false);
+
+  env.audioElements[0].emit('ended');
+  env.audioElements[0].emit('ended');
+  assert.deepEqual(sent, [
+    { op: 'ended', channel: 'ch-yt', id: 'yt:dQw4w9WgXcQ', updated_ms: 5678 },
+  ]);
+});
+
+test('late-finishing yt: load joins at current channel time and clamps to duration', async t => {
+  const env = setupEnv(t);
+  let clock = 1000;
+  const resolvers = new Map();
+  const toasts = [];
+  const sent = [];
+  const player = createPlayer({
+    send: async msg => sent.push(msg),
+    toast: msg => toasts.push(msg),
     getBlob: id =>
       new Promise(resolve => {
         resolvers.set(id, resolve);
+      }),
+    now: () => clock,
+  });
+
+  player.update(
+    makeRoom({
+      queue: ['yt:dQw4w9WgXcQ'],
+      position_ms: 5000,
+      updated_ms: 1000,
+      playing: true,
+      library: [{ id: 'yt:dQw4w9WgXcQ', title: 'YT', artist: '', duration_ms: 60000, added_by: 'me' }],
+    }),
+    'me'
+  );
+  assert.equal(player.status(), 'loading');
+
+  // 25 seconds pass while yt-dlp downloads audio.
+  clock = 26000;
+  resolvers.get('yt:dQw4w9WgXcQ')({ id: 'yt:dQw4w9WgXcQ' });
+  await flushMicrotasks();
+
+  // 5s + (26s - 1s) = 30s
+  assert.equal(env.audioElements[0].currentTime, 30);
+  assert.equal(player.status(), 'ready');
+  assert.equal(toasts.length, 0);
+  assert.deepEqual(sent, []);
+
+  // Target past known duration clamps cleanly without error.
+  player.update(
+    makeRoom({
+      queue: ['yt:abcDEF12345'],
+      position_ms: 50000,
+      updated_ms: 1000,
+      playing: true,
+      library: [{ id: 'yt:abcDEF12345', title: 'YT 2', artist: '', duration_ms: 60000, added_by: 'me' }],
+    }),
+    'me'
+  );
+  clock = 100000;
+  resolvers.get('yt:abcDEF12345')({ id: 'yt:abcDEF12345' });
+  await flushMicrotasks();
+
+  assert.equal(env.audioElements[0].currentTime, 60);
+  assert.equal(player.status(), 'ready');
+  assert.equal(toasts.length, 0);
+  assert.deepEqual(sent, []);
+});
+
+test('protects against stale async getBlob races on track switch and reset', async t => {
+  const env = setupEnv(t);
+  const resolvers = new Map();
+  const rejecters = new Map();
+  const sent = [];
+  const toasts = [];
+  const player = createPlayer({
+    send: async msg => sent.push(msg),
+    toast: msg => toasts.push(msg),
+    getBlob: id =>
+      new Promise((resolve, reject) => {
+        resolvers.set(id, resolve);
+        rejecters.set(id, reject);
       }),
     now: () => 1000,
   });
@@ -346,44 +379,64 @@ test('protects against stale async getBlob races on track switch and reset', asy
   assert.equal(env.createdUrls.length, 1);
   assert.match(env.createdUrls[0], /t2$/);
 
-  // Reset while t3 is pending must discard t3.
-  player.update(makeRoom({ queue: ['t1', 't2', 't3'], index: 2, shuffle: true }), 'me');
+  // Reject stale t3 after switching to t4 -> must not toast, fail, or send unavailable.
+  player.update(makeRoom({ queue: ['t1', 't2', 't3', 't4'], index: 2, shuffle: true }), 'me');
+  player.update(makeRoom({ queue: ['t1', 't2', 't3', 't4'], index: 3, shuffle: true }), 'me');
+  rejecters.get('t3')(new Error('stale error'));
+  await flushMicrotasks();
+  assert.equal(toasts.length, 0);
+  assert.deepEqual(sent, []);
+  assert.equal(player.status(), 'loading');
+
+  // Reset while t4 is pending must discard t4.
   player.reset();
-  resolvers.get('t3')({ id: 't3' });
+  assert.equal(player.status(), 'idle');
+  resolvers.get('t4')({ id: 't4' });
   await flushMicrotasks();
   assert.equal(env.createdUrls.length, 1);
   assert.equal(env.revokedUrls.length, 1);
 });
 
-test('prefetches next audio track once and skips yt/spotify/shuffle/repeat-one', async t => {
+test('prefetches next audio and yt: tracks once and skips spotify/shuffle/repeat-one', async t => {
   setupEnv(t);
   const fetches = [];
+  const sent = [];
   const player = createPlayer({
-    send: async () => {},
+    send: async msg => sent.push(msg),
     toast: () => {},
     getBlob: async id => {
       fetches.push(id);
+      if (id === 'yt:failPre1234') throw new Error('prefetch fail');
       return { id };
     },
     now: () => 1000,
   });
 
-  const room = makeRoom({
-    queue: ['t1', 't2', 'yt:dQw4w9WgXcQ'],
+  // Next is YouTube -> prefetch it once.
+  const ytRoom = makeRoom({
+    queue: ['t1', 'yt:dQw4w9WgXcQ'],
     index: 0,
-    repeat: 'all',
+    repeat: 'off',
     shuffle: false,
   });
-  player.update(room, 'me');
-  player.update(room, 'me');
+  player.update(ytRoom, 'me');
+  player.update(ytRoom, 'me');
   await flushMicrotasks();
-  assert.deepEqual(fetches, ['t1', 't2']);
+  assert.deepEqual(fetches, ['t1', 'yt:dQw4w9WgXcQ']);
+
+  // Failed prefetch does not send unavailable or mark active track failed.
+  fetches.length = 0;
+  player.update(makeRoom({ queue: ['t2', 'yt:failPre1234'], index: 0 }), 'me');
+  await flushMicrotasks();
+  assert.deepEqual(fetches, ['t2', 'yt:failPre1234']);
+  assert.deepEqual(sent, []);
+  assert.equal(player.status(), 'ready');
 
   // repeat: 'one' does not prefetch next.
   fetches.length = 0;
-  player.update(makeRoom({ queue: ['t2', 't3'], index: 0, repeat: 'one' }), 'me');
+  player.update(makeRoom({ queue: ['t2b', 't3'], index: 0, repeat: 'one' }), 'me');
   await flushMicrotasks();
-  assert.deepEqual(fetches, ['t2']);
+  assert.deepEqual(fetches, ['t2b']);
 
   // shuffle skips prefetch.
   fetches.length = 0;
@@ -391,9 +444,9 @@ test('prefetches next audio track once and skips yt/spotify/shuffle/repeat-one',
   await flushMicrotasks();
   assert.deepEqual(fetches, ['t3']);
 
-  // next is YouTube -> skip prefetch.
+  // next is Spotify -> skip prefetch.
   fetches.length = 0;
-  player.update(makeRoom({ queue: ['t4', 'yt:dQw4w9WgXcQ'], index: 0 }), 'me');
+  player.update(makeRoom({ queue: ['t4', 'sp:123456'], index: 0 }), 'me');
   await flushMicrotasks();
   assert.deepEqual(fetches, ['t4']);
 
@@ -444,138 +497,150 @@ test('saves personal volume, clamps range, and ducks temporarily', async t => {
   assert.equal(env.timers.size, 0);
 });
 
-test('sends ended once for audio track and for zero-duration YouTube track', async t => {
-  const env = setupEnv(t);
+test('sends unavailable once on getBlob failure with Turkish error message and swallows send rejection', async t => {
+  setupEnv(t);
+  const toasts = [];
   const sent = [];
   const player = createPlayer({
-    send: async msg => sent.push(msg),
-    embedUrl: async () => 'http://127.0.0.1:34567/abc',
-    toast: () => {},
-    getBlob: async id => ({ id }),
-    now: () => 1000,
-  });
-
-  player.update(
-    makeRoom({
-      channelId: 'ch-audio',
-      queue: ['t1'],
-      updated_ms: 1234,
-      library: [{ id: 't1', title: 'A', artist: 'B', duration_ms: 60000, added_by: 'me' }],
-    }),
-    'me'
-  );
-  await flushMicrotasks();
-
-  env.audioElements[0].emit('ended');
-  env.audioElements[0].emit('ended');
-  assert.deepEqual(sent, [
-    { op: 'ended', channel: 'ch-audio', id: 't1', updated_ms: 1234 },
-  ]);
-
-  // Zero-duration YouTube track.
-  sent.length = 0;
-  player.update(
-    makeRoom({
-      channelId: 'ch-yt',
-      queue: ['yt:dQw4w9WgXcQ'],
-      updated_ms: 5678,
-      library: [{ id: 'yt:dQw4w9WgXcQ', title: 'YT', artist: '', duration_ms: 0, added_by: 'me' }],
-    }),
-    'me'
-  );
-
-  const iframe = env.iframeElements[0];
-  assert.equal(env.container.hidden, false);
-  await flushMicrotasks();
-  assert.equal(iframe.src, 'http://127.0.0.1:34567/abc');
-  assert.match(iframe.getAttribute('sandbox'), /allow-scripts/);
-
-  // Ignore messages from wrong source.
-  env.dispatchMessage({ source: {}, data: { type: 'yt', event: 'state', state: 0 } });
-  assert.deepEqual(sent, []);
-
-  // Legitimate ready + state updates + ended.
-  env.dispatchMessage({ source: iframe.contentWindow, data: { type: 'yt', event: 'ready' } });
-  assert.ok(iframe.posted.some(p => p.msg.cmd === 'load' && p.msg.videoId === 'dQw4w9WgXcQ'));
-
-  env.dispatchMessage({
-    source: iframe.contentWindow,
-    data: { type: 'yt', event: 'time', time: 12.5, duration: 212 },
-  });
-  assert.equal(player.position(), 12.5);
-
-  env.dispatchMessage({
-    source: iframe.contentWindow,
-    data: { type: 'yt', event: 'state', state: 0, time: 212, duration: 212 },
-  });
-  env.dispatchMessage({
-    source: iframe.contentWindow,
-    data: { type: 'yt', event: 'state', state: 0, time: 212, duration: 212 },
-  });
-  assert.deepEqual(sent, [
-    { op: 'ended', channel: 'ch-yt', id: 'yt:dQw4w9WgXcQ', updated_ms: 5678 },
-  ]);
-
-  player.reset();
-  assert.equal(env.container.hidden, true);
-  assert.equal(env.container.children.length, 0);
-  assert.equal(env.messageListeners.size, 0);
-});
-
-test('shows Turkish error toasts for YouTube blocked, invalid id, Spotify, and audio errors', async t => {
-  const env = setupEnv(t);
-  const toasts = [];
-  const player = createPlayer({
-    send: async () => {},
+    send: async msg => {
+      sent.push(msg);
+      throw new Error('send failed');
+    },
     toast: (msg, kind) => toasts.push({ msg, kind }),
-    getBlob: async () => {
-      throw new Error('network down');
+    getBlob: async id => {
+      if (id === 'yt:customErr1') throw new Error('Video kaldırılmış.');
+      if (id === 'yt:emptyErr12') throw new Error('   ');
+      if (id === 'yt:nullBlob12') return null;
+      return { id };
     },
     now: () => 1000,
   });
 
-  // Spotify blocked.
+  // Custom error message from getBlob.
+  const room1 = makeRoom({ channelId: 'ch-1', queue: ['yt:customErr1'], updated_ms: 100, playing: true });
+  player.update(room1, 'me');
+  await flushMicrotasks();
+  player.update(room1, 'me');
+  await flushMicrotasks();
+  assert.equal(player.status(), 'failed');
+  assert.deepEqual(toasts, [{ msg: 'Video kaldırılmış.', kind: 'error' }]);
+  assert.deepEqual(sent, [
+    { op: 'unavailable', channel: 'ch-1', id: 'yt:customErr1', updated_ms: 100 },
+  ]);
+
+  // Switching away and back with the exact same channel+id+updated_ms must not resend.
+  player.update(makeRoom({ channelId: 'ch-1', queue: ['ok'], updated_ms: 200, playing: true }), 'me');
+  await flushMicrotasks();
+  player.update(room1, 'me');
+  await flushMicrotasks();
+  assert.equal(sent.length, 1);
+
+  // Whitespace-only error message falls back to default Turkish message.
+  toasts.length = 0;
+  sent.length = 0;
+  player.update(makeRoom({ channelId: 'ch-1', queue: ['yt:emptyErr12'], updated_ms: 300, playing: true }), 'me');
+  await flushMicrotasks();
+  assert.equal(player.status(), 'failed');
+  assert.deepEqual(toasts, [{ msg: 'Parça yüklenemedi.', kind: 'error' }]);
+  assert.deepEqual(sent, [
+    { op: 'unavailable', channel: 'ch-1', id: 'yt:emptyErr12', updated_ms: 300 },
+  ]);
+
+  // Empty/null blob fails and reports unavailable.
+  toasts.length = 0;
+  sent.length = 0;
+  player.update(makeRoom({ channelId: 'ch-1', queue: ['yt:nullBlob12'], updated_ms: 400, playing: true }), 'me');
+  await flushMicrotasks();
+  assert.equal(player.status(), 'failed');
+  assert.deepEqual(toasts, [{ msg: 'Parça yüklenemedi.', kind: 'error' }]);
+  assert.deepEqual(sent, [
+    { op: 'unavailable', channel: 'ch-1', id: 'yt:nullBlob12', updated_ms: 400 },
+  ]);
+
+  // Spotify stays unplayable with idle status and no unavailable op.
+  toasts.length = 0;
+  sent.length = 0;
   player.update(makeRoom({ queue: ['sp:123456'] }), 'me');
+  assert.equal(player.status(), 'idle');
   assert.equal(toasts.length, 1);
   assert.match(toasts[0].msg, /Spotify/);
-
-  // Invalid YouTube ID.
-  toasts.length = 0;
-  player.update(makeRoom({ queue: ['yt:bad!'] }), 'me');
-  assert.equal(toasts.length, 1);
-  assert.match(toasts[0].msg, /Geçersiz YouTube/);
-
-  // YouTube embed blocked (error 150) & api-error.
-  toasts.length = 0;
-  player.update(makeRoom({ queue: ['yt:dQw4w9WgXcQ'] }), 'me');
-  const iframe = env.iframeElements[0];
-  env.dispatchMessage({
-    source: iframe.contentWindow,
-    data: { type: 'yt', event: 'error', code: 150 },
-  });
-  assert.equal(toasts.length, 1);
-  assert.match(toasts[0].msg, /engellenmiş/);
-
-  env.dispatchMessage({
-    source: iframe.contentWindow,
-    data: { type: 'yt', event: 'api-error' },
-  });
-  assert.equal(toasts.length, 2);
-  assert.match(toasts[1].msg, /yüklenemedi/);
-
-  // Blob fetch failure.
-  toasts.length = 0;
-  player.update(makeRoom({ queue: ['t-fail'] }), 'me');
-  await flushMicrotasks();
-  assert.equal(toasts.length, 1);
-  assert.match(toasts[0].msg, /yüklenemedi/);
+  assert.deepEqual(sent, []);
 });
 
-test('shows Turkish autoplay toast on NotAllowedError', async t => {
+test('does not send unavailable when paused, retries on updated_ms change and then reports', async t => {
+  setupEnv(t);
+  const toasts = [];
+  const sent = [];
+  const player = createPlayer({
+    send: async msg => sent.push(msg),
+    toast: msg => toasts.push(msg),
+    getBlob: async () => {
+      throw new Error('İndirilemedi.');
+    },
+    now: () => 1000,
+  });
+
+  // Fails while paused -> status is failed, toast shown, no unavailable sent.
+  player.update(makeRoom({ queue: ['yt:failPaused'], updated_ms: 1000, playing: false }), 'me');
+  await flushMicrotasks();
+  assert.equal(player.status(), 'failed');
+  assert.deepEqual(toasts, ['İndirilemedi.']);
+  assert.deepEqual(sent, []);
+
+  // Same updated_ms while playing does not retry.
+  player.update(makeRoom({ queue: ['yt:failPaused'], updated_ms: 1000, playing: true }), 'me');
+  await flushMicrotasks();
+  assert.deepEqual(sent, []);
+
+  // New updated_ms retries and reports unavailable when playing.
+  player.update(makeRoom({ queue: ['yt:failPaused'], updated_ms: 2000, playing: true }), 'me');
+  await flushMicrotasks();
+  assert.equal(player.status(), 'failed');
+  assert.deepEqual(sent, [
+    { op: 'unavailable', channel: 'ch-1', id: 'yt:failPaused', updated_ms: 2000 },
+  ]);
+});
+
+test('audio element error reports unavailable for active track but ignores stopAudio error', async t => {
+  const env = setupEnv(t, { emitErrorOnClear: true });
+  const toasts = [];
+  const sent = [];
+  const player = createPlayer({
+    send: async msg => sent.push(msg),
+    toast: msg => toasts.push(msg),
+    getBlob: async id => ({ id }),
+    now: () => 1000,
+  });
+
+  player.update(makeRoom({ queue: ['t1'], updated_ms: 100, playing: true }), 'me');
+  await flushMicrotasks();
+  assert.equal(player.status(), 'ready');
+
+  // Switching tracks calls stopAudio(), which emits 'error' in this fake audio.
+  // That error must NOT count as failure or send unavailable.
+  player.update(makeRoom({ queue: ['t1', 't2'], index: 1, updated_ms: 200, playing: true }), 'me');
+  await flushMicrotasks();
+  assert.equal(player.status(), 'ready');
+  assert.equal(toasts.length, 0);
+  assert.deepEqual(sent, []);
+
+  // Genuine error on active track fails and reports unavailable once.
+  const audio = env.audioElements[0];
+  audio.emit('error');
+  audio.emit('error');
+  assert.equal(player.status(), 'failed');
+  assert.deepEqual(toasts, ['Ses dosyası oynatılamadı.']);
+  assert.deepEqual(sent, [
+    { op: 'unavailable', channel: 'ch-1', id: 't2', updated_ms: 200 },
+  ]);
+});
+
+test('shows Turkish autoplay toast on NotAllowedError without sending unavailable', async t => {
   const env = setupEnv(t);
   const toasts = [];
+  const sent = [];
   const player = createPlayer({
-    send: async () => {},
+    send: async msg => sent.push(msg),
     toast: msg => toasts.push(msg),
     getBlob: async id => ({ id }),
     now: () => 1000,
@@ -595,4 +660,6 @@ test('shows Turkish autoplay toast on NotAllowedError', async t => {
   await flushMicrotasks();
   assert.equal(toasts.length, 1);
   assert.match(toasts[0], /engellendi/);
+  assert.equal(player.status(), 'ready');
+  assert.deepEqual(sent, []);
 });

@@ -3,7 +3,6 @@ const DEFAULT_VOLUME = 0.8;
 const DUCK_FACTOR = 0.25;
 const DUCK_DURATION_MS = 2200;
 const DRIFT_THRESHOLD_SEC = 0.095;
-const YT_VIDEO_ID_RE = /^[A-Za-z0-9_-]{6,20}$/;
 
 function clamp01(value) {
   const num = Number(value);
@@ -29,16 +28,6 @@ function saveVolume(value) {
   }
 }
 
-function isYouTubeTrack(trackId) {
-  return typeof trackId === 'string' && trackId.startsWith('yt:');
-}
-
-function getYouTubeVideoId(trackId) {
-  if (!isYouTubeTrack(trackId)) return null;
-  const id = trackId.slice(3).trim();
-  return YT_VIDEO_ID_RE.test(id) ? id : null;
-}
-
 function isSpotifyTrack(trackId) {
   return (
     typeof trackId === 'string' &&
@@ -46,20 +35,9 @@ function isSpotifyTrack(trackId) {
   );
 }
 
-function getYouTubeErrorMessage(code) {
-  switch (code) {
-    case 2:
-      return 'Geçersiz YouTube video kimliği.';
-    case 5:
-      return 'YouTube oynatıcı hatası oluştu.';
-    case 100:
-      return 'YouTube videosu bulunamadı veya kaldırıldı.';
-    case 101:
-    case 150:
-      return 'Bu YouTube videosunun gömülü oynatılması engellenmiş.';
-    default:
-      return 'YouTube videosu oynatılamadı.';
-  }
+function getErrorMessage(err, fallback = 'Parça yüklenemedi.') {
+  const msg = typeof err?.message === 'string' ? err.message.trim() : '';
+  return msg || fallback;
 }
 
 function findJoinedChannel(room, me) {
@@ -104,11 +82,11 @@ function getNextTrackId(channel, currentIndex, currentTrackId) {
     nextId = queue[0];
   }
   if (!nextId || nextId === currentTrackId) return null;
-  if (isYouTubeTrack(nextId) || isSpotifyTrack(nextId)) return null;
+  if (isSpotifyTrack(nextId)) return null;
   return nextId;
 }
 
-export function createPlayer({ send, toast, getBlob, now, embedUrl } = {}) {
+export function createPlayer({ send, toast, getBlob, now } = {}) {
   const clock = typeof now === 'function' ? now : () => Date.now();
   const notify = (message, kind = 'error') => {
     if (typeof toast === 'function') toast(message, kind);
@@ -120,7 +98,7 @@ export function createPlayer({ send, toast, getBlob, now, embedUrl } = {}) {
 
   let loadToken = 0;
   let currentChannel;
-  let mode = 'idle'; // 'idle' | 'audio' | 'youtube'
+  let mode = 'idle'; // 'idle' | 'audio' | 'failed'
   let activeChannelId = null;
   let activeTrackId = null;
   let activeUpdatedMs = 0;
@@ -132,17 +110,8 @@ export function createPlayer({ send, toast, getBlob, now, embedUrl } = {}) {
   let audioLoaded = false;
   let pendingAudioSeekSec = null;
 
-  let ytContainer = null;
-  let ytIframe = null;
-  let ytReady = false;
-  let ytLoadedVideoId = null;
-  let ytTimeSec = 0;
-  let ytTimeUpdatedAt = 0;
-  let ytDurationSec = 0;
-  let ytPlaying = false;
-  let messageBound = false;
-
   let lastEndedKey = null;
+  const sentUnavailableKeys = new Set();
   let lastErrorKey = null;
   let prefetchedTrackId = null;
 
@@ -158,9 +127,6 @@ export function createPlayer({ send, toast, getBlob, now, embedUrl } = {}) {
       } catch {
         // Test ortamında veya desteklenmeyen öğede yoksay.
       }
-    }
-    if (ytIframe && ytReady) {
-      postToYouTube({ cmd: 'volume', value: vol });
     }
   }
 
@@ -189,6 +155,34 @@ export function createPlayer({ send, toast, getBlob, now, embedUrl } = {}) {
     } catch {
       // Gönderim hatası oynatıcıyı kilitlemesin.
     }
+  }
+
+  function emitUnavailable() {
+    if (!activePlaying || !activeChannelId || !activeTrackId) return;
+    const key = `${activeChannelId}:${activeTrackId}:${activeUpdatedMs}`;
+    if (sentUnavailableKeys.has(key)) return;
+    sentUnavailableKeys.add(key);
+    if (typeof send !== 'function') return;
+    try {
+      const result = send({
+        op: 'unavailable',
+        channel: activeChannelId,
+        id: activeTrackId,
+        updated_ms: activeUpdatedMs,
+      });
+      if (result && typeof result.catch === 'function') {
+        result.catch(() => {});
+      }
+    } catch {
+      // Gönderim hatası oynatıcıyı kilitlemesin.
+    }
+  }
+
+  function failActiveTrack(keySuffix, message) {
+    mode = 'failed';
+    audioLoaded = false;
+    toastOnce(`${activeChannelId}:${activeTrackId}:${keySuffix}`, message);
+    emitUnavailable();
   }
 
   function revokeObjectUrl() {
@@ -225,8 +219,8 @@ export function createPlayer({ send, toast, getBlob, now, embedUrl } = {}) {
     });
 
     el.addEventListener?.('error', () => {
-      if (mode !== 'audio' || !activeTrackId) return;
-      toastOnce(`${activeChannelId}:${activeTrackId}:audio-err`, 'Ses dosyası oynatılamadı.');
+      if (mode !== 'audio' || !activeTrackId || !audioLoaded || !el.src) return;
+      failActiveTrack('audio-err', 'Ses dosyası oynatılamadı.');
     });
 
     audio = el;
@@ -249,194 +243,6 @@ export function createPlayer({ send, toast, getBlob, now, embedUrl } = {}) {
     revokeObjectUrl();
   }
 
-  function getYouTubeContainer() {
-    if (ytContainer) return ytContainer;
-    if (typeof globalThis.document?.getElementById !== 'function') return null;
-    ytContainer = globalThis.document.getElementById('music-youtube') || null;
-    return ytContainer;
-  }
-
-  function postToYouTube(payload) {
-    if (!ytIframe?.contentWindow?.postMessage) return;
-    try {
-      ytIframe.contentWindow.postMessage({ type: 'yt-cmd', ...payload }, '*');
-    } catch {
-      // Sandbox çerçevesine ulaşılamazsa yoksay.
-    }
-  }
-
-  function handleWindowMessage(event) {
-    if (!ytIframe || !event || event.source !== ytIframe.contentWindow) return;
-    if (event.origin && (!ytIframe.src || event.origin !== new URL(ytIframe.src).origin)) return;
-    const data = event.data;
-    if (!data || data.type !== 'yt') return;
-
-    switch (data.event) {
-      case 'ready': {
-        ytReady = true;
-        postToYouTube({ cmd: 'volume', value: effectiveVolume() });
-        if (mode === 'youtube' && activeTrackId) {
-          const videoId = getYouTubeVideoId(activeTrackId);
-          if (videoId && ytLoadedVideoId !== videoId) {
-            ytLoadedVideoId = videoId;
-            postToYouTube({
-              cmd: 'load',
-              videoId,
-              startSeconds: ytTimeSec,
-              autoplay: activePlaying,
-            });
-          } else if (videoId) {
-            postToYouTube({ cmd: activePlaying ? 'play' : 'pause' });
-          }
-        }
-        break;
-      }
-      case 'time': {
-        const t = Number(data.time);
-        const d = Number(data.duration);
-        if (Number.isFinite(t) && t >= 0) {
-          ytTimeSec = t;
-          ytTimeUpdatedAt = clock();
-        }
-        if (Number.isFinite(d) && d >= 0) {
-          ytDurationSec = d;
-        }
-        break;
-      }
-      case 'state': {
-        const t = Number(data.time);
-        const d = Number(data.duration);
-        if (Number.isFinite(t) && t >= 0) {
-          ytTimeSec = t;
-          ytTimeUpdatedAt = clock();
-        }
-        if (Number.isFinite(d) && d >= 0) {
-          ytDurationSec = d;
-        }
-        if (data.state === 1) {
-          ytPlaying = true;
-        } else if (data.state === 2) {
-          ytPlaying = false;
-        } else if (data.state === 0) {
-          ytPlaying = false;
-          if (mode === 'youtube' && activeTrackId) {
-            emitEnded();
-          }
-        }
-        break;
-      }
-      case 'error': {
-        ytPlaying = false;
-        if (mode === 'youtube' && activeTrackId) {
-          toastOnce(
-            `${activeChannelId}:${activeTrackId}:yt:${data.code}`,
-            getYouTubeErrorMessage(data.code)
-          );
-        }
-        break;
-      }
-      case 'api-error': {
-        ytPlaying = false;
-        if (mode === 'youtube' && activeTrackId) {
-          toastOnce(
-            `${activeChannelId}:${activeTrackId}:yt-api`,
-            'YouTube oynatıcısı yüklenemedi.'
-          );
-        }
-        break;
-      }
-    }
-  }
-
-  function bindMessageListener() {
-    if (messageBound) return;
-    if (typeof globalThis.window?.addEventListener !== 'function') return;
-    globalThis.window.addEventListener('message', handleWindowMessage);
-    messageBound = true;
-  }
-
-  function unbindMessageListener() {
-    if (!messageBound) return;
-    if (typeof globalThis.window?.removeEventListener === 'function') {
-      globalThis.window.removeEventListener('message', handleWindowMessage);
-    }
-    messageBound = false;
-  }
-
-  function stopYouTube() {
-    if (ytIframe && ytReady) {
-      postToYouTube({ cmd: 'stop' });
-    }
-    ytReady = false;
-    ytLoadedVideoId = null;
-    ytPlaying = false;
-    ytTimeSec = 0;
-    ytTimeUpdatedAt = 0;
-    ytDurationSec = 0;
-    ytIframe = null;
-    unbindMessageListener();
-
-    const container = getYouTubeContainer();
-    if (container) {
-      container.hidden = true;
-      if (typeof container.replaceChildren === 'function') {
-        container.replaceChildren();
-      } else {
-        container.innerHTML = '';
-      }
-    }
-  }
-
-  function ensureYouTubeIframe() {
-    const container = getYouTubeContainer();
-    if (!container) return null;
-    container.hidden = false;
-    if (ytIframe) return ytIframe;
-
-    if (typeof globalThis.document?.createElement !== 'function') return null;
-    const iframe = globalThis.document.createElement('iframe');
-    if (embedUrl) {
-      embedUrl().then(url => {
-        if (ytIframe !== iframe) return;
-        if (!/^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9-]+$/.test(url)) throw new Error();
-        iframe.src = url;
-      }).catch(() => {
-        if (ytIframe === iframe) toastOnce('yt-start', 'YouTube oynatıcısı başlatılamadı.');
-      });
-    }
-    iframe.setAttribute?.('aria-label', 'YouTube Oynatıcı');
-    iframe.setAttribute?.('data-tip', 'YouTube Oynatıcı');
-    iframe.setAttribute?.('sandbox', 'allow-scripts allow-same-origin allow-presentation allow-popups');
-    iframe.setAttribute?.('allow', 'autoplay; encrypted-media; picture-in-picture; fullscreen');
-    iframe.setAttribute?.('referrerpolicy', 'strict-origin-when-cross-origin');
-    if (iframe.style) {
-      iframe.style.width = '100%';
-      iframe.style.height = '100%';
-      iframe.style.border = '0';
-      iframe.style.display = 'block';
-    }
-    iframe.addEventListener?.('error', () => {
-      if (mode === 'youtube' && activeTrackId) {
-        toastOnce(
-          `${activeChannelId}:${activeTrackId}:yt-frame`,
-          'YouTube oynatıcısı yüklenemedi.'
-        );
-      }
-    });
-
-    if (typeof container.replaceChildren === 'function') {
-      container.replaceChildren(iframe);
-    } else {
-      container.innerHTML = '';
-      container.appendChild?.(iframe);
-    }
-
-    ytIframe = iframe;
-    ytReady = false;
-    bindMessageListener();
-    return iframe;
-  }
-
   function clearDuckTimer() {
     if (duckTimer !== null) {
       clearTimeout(duckTimer);
@@ -447,7 +253,6 @@ export function createPlayer({ send, toast, getBlob, now, embedUrl } = {}) {
   function resetPlaybackState() {
     loadToken += 1;
     stopAudio();
-    stopYouTube();
     mode = 'idle';
     activeChannelId = null;
     activeTrackId = null;
@@ -455,6 +260,7 @@ export function createPlayer({ send, toast, getBlob, now, embedUrl } = {}) {
     activePlaying = false;
     activeDurationMs = 0;
     lastEndedKey = null;
+    sentUnavailableKeys.clear();
     lastErrorKey = null;
     prefetchedTrackId = null;
   }
@@ -503,28 +309,27 @@ export function createPlayer({ send, toast, getBlob, now, embedUrl } = {}) {
     }
   }
 
-  function loadAudioTrack(trackId, targetSec, playing, token) {
-    stopYouTube();
+  function loadAudioTrack(trackId, token) {
     stopAudio();
     mode = 'audio';
     audioLoaded = false;
 
     const el = ensureAudioElement();
     if (!el) {
-      toastOnce(`${activeChannelId}:${trackId}:no-audio`, 'Ses oynatıcısı başlatılamadı.');
+      failActiveTrack('no-audio', 'Ses oynatıcısı başlatılamadı.');
       return;
     }
     if (typeof getBlob !== 'function') {
-      toastOnce(`${activeChannelId}:${trackId}:no-blob`, 'Parça yüklenemedi.');
+      failActiveTrack('no-blob', 'Parça yüklenemedi.');
       return;
     }
 
     let blobPromise;
     try {
       blobPromise = Promise.resolve(getBlob(trackId));
-    } catch {
+    } catch (err) {
       if (token === loadToken) {
-        toastOnce(`${activeChannelId}:${trackId}:fetch-err`, 'Parça yüklenemedi.');
+        failActiveTrack('fetch-err', getErrorMessage(err));
       }
       return;
     }
@@ -533,12 +338,12 @@ export function createPlayer({ send, toast, getBlob, now, embedUrl } = {}) {
       .then(blob => {
         if (token !== loadToken || mode !== 'audio' || activeTrackId !== trackId) return;
         if (!blob) {
-          toastOnce(`${activeChannelId}:${trackId}:empty-blob`, 'Parça yüklenemedi.');
+          failActiveTrack('empty-blob', 'Parça yüklenemedi.');
           return;
         }
         const url = globalThis.URL?.createObjectURL?.(blob);
         if (!url) {
-          toastOnce(`${activeChannelId}:${trackId}:url`, 'Parça yüklenemedi.');
+          failActiveTrack('url', 'Parça yüklenemedi.');
           return;
         }
         revokeObjectUrl();
@@ -564,46 +369,10 @@ export function createPlayer({ send, toast, getBlob, now, embedUrl } = {}) {
           } catch {}
         }
       })
-      .catch(() => {
+      .catch(err => {
         if (token !== loadToken) return;
-        mode = 'failed';
-        toastOnce(`${activeChannelId}:${trackId}:fetch-err`, 'Parça yüklenemedi.');
+        failActiveTrack('fetch-err', getErrorMessage(err));
       });
-  }
-
-  function loadYouTubeTrack(trackId, targetSec, playing) {
-    stopAudio();
-    const videoId = getYouTubeVideoId(trackId);
-    if (!videoId) {
-      stopYouTube();
-      mode = 'idle';
-      toastOnce(`${activeChannelId}:${trackId}:yt-invalid`, 'Geçersiz YouTube video kimliği.');
-      return;
-    }
-
-    mode = 'youtube';
-    ytTimeSec = targetSec;
-    ytTimeUpdatedAt = clock();
-    ytPlaying = playing;
-
-    const iframe = ensureYouTubeIframe();
-    if (!iframe) {
-      toastOnce(`${activeChannelId}:${trackId}:yt-container`, 'YouTube oynatıcısı bulunamadı.');
-      return;
-    }
-
-    if (ytReady) {
-      ytLoadedVideoId = videoId;
-      postToYouTube({ cmd: 'volume', value: effectiveVolume() });
-      postToYouTube({
-        cmd: 'load',
-        videoId,
-        startSeconds: targetSec,
-        autoplay: playing,
-      });
-    } else {
-      ytLoadedVideoId = null;
-    }
   }
 
   function prefetchNext(channel, index, currentTrackId) {
@@ -652,7 +421,7 @@ export function createPlayer({ send, toast, getBlob, now, embedUrl } = {}) {
     const targetSec = computeTargetMs(channel, track, clock()) / 1000;
 
     const trackChanged = activeChannelId !== channel.id || activeTrackId !== trackId ||
-      (mode === 'failed' && updatedMs !== activeUpdatedMs);
+      (mode === 'failed' && playing && updatedMs !== activeUpdatedMs);
     activeChannelId = channel.id;
     activeTrackId = trackId;
     activeUpdatedMs = updatedMs;
@@ -668,7 +437,6 @@ export function createPlayer({ send, toast, getBlob, now, embedUrl } = {}) {
 
       if (isSpotifyTrack(trackId)) {
         stopAudio();
-        stopYouTube();
         mode = 'idle';
         toastOnce(
           `${channel.id}:${trackId}:spotify`,
@@ -677,12 +445,7 @@ export function createPlayer({ send, toast, getBlob, now, embedUrl } = {}) {
         return;
       }
 
-      if (isYouTubeTrack(trackId)) {
-        loadYouTubeTrack(trackId, targetSec, playing);
-      } else {
-        loadAudioTrack(trackId, targetSec, playing, token);
-      }
-
+      loadAudioTrack(trackId, token);
       prefetchNext(channel, index, trackId);
       return;
     }
@@ -696,21 +459,6 @@ export function createPlayer({ send, toast, getBlob, now, embedUrl } = {}) {
         try {
           audio.pause?.();
         } catch {}
-      }
-    } else if (mode === 'youtube' && ytIframe && ytReady) {
-      const currentSec = position();
-      if (Math.abs(currentSec - targetSec) > 1.5) {
-        ytTimeSec = targetSec;
-        ytTimeUpdatedAt = clock();
-        postToYouTube({ cmd: 'seek', seconds: targetSec });
-      }
-      if (playing && !ytPlaying) {
-        ytPlaying = true;
-        ytTimeUpdatedAt = clock();
-        postToYouTube({ cmd: 'play' });
-      } else if (!playing && ytPlaying) {
-        ytPlaying = false;
-        postToYouTube({ cmd: 'pause' });
       }
     }
 
@@ -750,18 +498,13 @@ export function createPlayer({ send, toast, getBlob, now, embedUrl } = {}) {
       const current = Number(audio.currentTime);
       return Number.isFinite(current) ? Math.max(0, current) : 0;
     }
-    if (mode === 'youtube') {
-      let current = ytTimeSec;
-      if (ytPlaying && ytTimeUpdatedAt > 0) {
-        current += Math.max(0, clock() - ytTimeUpdatedAt) / 1000;
-      }
-      const maxSec = ytDurationSec > 0 ? ytDurationSec : activeDurationMs > 0 ? activeDurationMs / 1000 : 0;
-      if (maxSec > 0) {
-        current = Math.min(current, maxSec);
-      }
-      return Number.isFinite(current) ? Math.max(0, current) : 0;
-    }
     return 0;
+  }
+
+  function status() {
+    if (mode === 'failed') return 'failed';
+    if (mode === 'audio') return audioLoaded ? 'ready' : 'loading';
+    return 'idle';
   }
 
   return {
@@ -771,5 +514,6 @@ export function createPlayer({ send, toast, getBlob, now, embedUrl } = {}) {
     volume,
     getVolume,
     position,
+    status,
   };
 }

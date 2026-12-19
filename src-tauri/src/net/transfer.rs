@@ -172,38 +172,6 @@ async fn reply(ws: &mut Socket) -> Result<String, String> {
     }
 }
 
-// Give the official player its own web origin. Only this single static document
-// is served. The page gets neither filesystem access nor a Tauri command bridge.
-#[tauri::command]
-pub async fn youtube_player() -> Result<String, String> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .map_err(|e| e.to_string())?;
-    let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let path = format!("/{}", Uuid::new_v4());
-    let url = format!("http://{addr}{path}");
-    tokio::spawn(async move {
-        let _ = tokio::time::timeout(Duration::from_secs(12),async {
-            let mut header = [0u8;8192];
-            let (mut stream,_) = listener.accept().await.ok()?;
-            let mut len = 0;
-            while !header[..len].windows(4).any(|w| w==b"\r\n\r\n") {
-                let n = stream.read(&mut header[len..]).await.ok()?;
-                if n==0 {return None;}
-                len+=n;
-            }
-            let req = std::str::from_utf8(&header[..len]).ok()?;
-            if !req.starts_with(&format!("GET {path} HTTP/1.1\r\n")) ||
-               !req.lines().any(|h|h.eq_ignore_ascii_case(&format!("Host: {addr}"))) {return None;}
-            let body = include_str!("../music-embed.html");
-            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len());
-            stream.write_all(response.as_bytes()).await.ok()
-        }).await;
-    });
-    Ok(url)
-}
-
 #[tauri::command]
 pub async fn music_clock(state: State<'_, AppNetState>) -> Result<u64, String> {
     let Some(r) = remote(&state).await? else {
@@ -286,7 +254,17 @@ pub async fn share_audio(
 }
 
 #[tauri::command]
-pub async fn audio_bytes(state: State<'_, AppNetState>, id: String) -> Result<Response, String> {
+pub async fn audio_bytes(
+    app: AppHandle,
+    state: State<'_, AppNetState>,
+    id: String,
+) -> Result<Response, String> {
+    if id.starts_with("yt:") {
+        let host = matches!(*state.session.lock().await, ActiveSession::Host(_));
+        return crate::ytdlp::audio(&app, &id, host)
+            .await
+            .map(Response::new);
+    }
     if !media::valid_id(&id) {
         return Err("Geçersiz parça.".into());
     }

@@ -8,6 +8,7 @@ mod net;
 mod notifications;
 mod storage;
 mod updater;
+mod ytdlp;
 
 use models::{ClientMsg, DiscoveredRoom, NetworkInfo, PersistedSession, RoomState, SavedList};
 use net::{AppNetState, DEFAULT_WS_PORT};
@@ -274,7 +275,7 @@ fn main() {
             net::transfer::music_cache,
             net::transfer::download_audio,
             net::transfer::music_clock,
-            net::transfer::youtube_player,
+            ytdlp::youtube_info,
             net::transfer::share_audio,
             scan_rooms,
             start_host,

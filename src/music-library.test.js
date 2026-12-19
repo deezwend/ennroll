@@ -30,7 +30,168 @@ const {
   trackSourceKind,
   trackSourceUrl,
   validateAudioFile,
+  youtubeThumbUrl,
 } = await import('./music-library.js');
+
+function createFakeDom() {
+  class FakeClassList {
+    constructor(node) {
+      this._set = new Set();
+      this._node = node;
+    }
+    _sync(cls) {
+      this._set = new Set(String(cls || '').split(/\s+/).filter(Boolean));
+    }
+    add(...names) {
+      for (const n of names) if (n) this._set.add(n);
+      this._node._className = [...this._set].join(' ');
+    }
+    remove(...names) {
+      for (const n of names) this._set.delete(n);
+      this._node._className = [...this._set].join(' ');
+    }
+    toggle(name, force) {
+      const has = this._set.has(name);
+      const next = force === undefined ? !has : Boolean(force);
+      if (next) this.add(name);
+      else this.remove(name);
+      return next;
+    }
+    contains(name) {
+      return this._set.has(name);
+    }
+  }
+
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this._className = '';
+      this.classList = new FakeClassList(this);
+      this.children = [];
+      this.parentNode = null;
+      this.attributes = {};
+      this.dataset = {};
+      this.listeners = new Map();
+      this.textContent = '';
+      this.value = '';
+      this.placeholder = '';
+      this.disabled = false;
+      this.hidden = false;
+      this.src = '';
+      this.alt = '';
+      this.loading = '';
+      this.type = '';
+      this.maxLength = 0;
+      this._innerHTML = '';
+    }
+    get className() {
+      return this._className;
+    }
+    set className(val) {
+      this._className = String(val || '');
+      this.classList._sync(this._className);
+    }
+    set innerHTML(html) {
+      this._innerHTML = String(html);
+      this.children = [];
+      if (this._innerHTML.includes('<input')) {
+        const inp = new FakeElement('input');
+        inp.type = 'file';
+        this.append(inp);
+      }
+    }
+    get innerHTML() {
+      return this._innerHTML;
+    }
+    setAttribute(k, v) {
+      this.attributes[k] = String(v);
+    }
+    getAttribute(k) {
+      return this.attributes[k];
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    dispatchEvent(type, event = {}) {
+      const list = this.listeners.get(type) || [];
+      const evt = { target: this, ...event };
+      for (const fn of list) fn(evt);
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (!n) continue;
+        if (typeof n === 'string') {
+          const t = new FakeElement('#text');
+          t.textContent = n;
+          t.parentNode = this;
+          this.children.push(t);
+        } else {
+          n.parentNode = this;
+          this.children.push(n);
+        }
+      }
+    }
+    replaceChildren(...nodes) {
+      this.children = [];
+      this.append(...nodes);
+    }
+    querySelector(sel) {
+      const all = this.querySelectorAll(sel);
+      return all[0] || null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const match = (node) => {
+        if (!node || node.tagName === '#TEXT') return false;
+        if (sel.startsWith('.')) return node.classList.contains(sel.slice(1));
+        if (sel.startsWith('[') && sel.endsWith(']')) {
+          const [k, rawV] = sel.slice(1, -1).split('=');
+          const v = rawV?.replace(/^"|"$/g, '');
+          return v === undefined ? k in node.attributes : node.attributes[k] === v;
+        }
+        return node.tagName.toLowerCase() === sel.toLowerCase();
+      };
+      const walk = (node) => {
+        for (const ch of node.children || []) {
+          if (match(ch)) out.push(ch);
+          walk(ch);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    get lastChild() {
+      return this.children[this.children.length - 1] || null;
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (sel.startsWith('.') ? cur.classList?.contains(sel.slice(1)) : cur.tagName?.toLowerCase() === sel.toLowerCase()) {
+          return cur;
+        }
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+  }
+
+  return {
+    document: {
+      createElement: (tag) => new FakeElement(tag),
+      activeElement: null,
+    },
+    FakeElement,
+  };
+}
+
+function findButtonsByText(root, label) {
+  return root.querySelectorAll('button').filter((b) => b.textContent === label);
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+}
 
 function createMemoryStorage() {
   const map = new Map();
@@ -111,8 +272,11 @@ test('source helpers and formatters work cleanly', () => {
   assert.equal(trackSourceKind('sp:4cOdK2wGLETKBW3PvgPWqT'), 'spotify');
   assert.equal(trackSourceKind('abc123'), 'audio');
   assert.equal(isCacheableId('abc123'), true);
-  assert.equal(isCacheableId('yt:dQw4w9WgXcQ'), false);
+  assert.equal(isCacheableId('yt:dQw4w9WgXcQ'), true);
   assert.equal(isCacheableId('sp:4cOdK2wGLETKBW3PvgPWqT'), false);
+  assert.equal(youtubeThumbUrl('yt:dQw4w9WgXcQ'), 'https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg');
+  assert.equal(youtubeThumbUrl('sp:4cOdK2wGLETKBW3PvgPWqT'), '');
+  assert.equal(youtubeThumbUrl('abc123'), '');
   assert.equal(trackSourceUrl('sp:4cOdK2wGLETKBW3PvgPWqT'), 'https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT');
   assert.equal(trackSourceUrl('yt:dQw4w9WgXcQ'), 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
   assert.equal(trackSourceUrl('abc123'), '');
@@ -188,8 +352,192 @@ test('createLibrary returns expected lifecycle API', () => {
     importAudio: async () => ({ id: 'h1', duration_ms: 1000, title: 'T', artist: 'A' }),
     cache: async () => ({ bytes: 0, ids: [], pinned: [] }),
     wheel: () => {},
+    lookup: async () => ({ title: 'T', artist: 'A' }),
   });
   assert.equal(typeof lib.mount, 'function');
   assert.equal(typeof lib.update, 'function');
   assert.equal(typeof lib.reset, 'function');
+  assert.equal(typeof lib.progress, 'function');
+});
+
+test('YouTube lookup updates preview in place without overwriting user input and ignores stale results', async () => {
+  const { document } = createFakeDom();
+  const prevDocument = globalThis.document;
+  globalThis.document = document;
+  try {
+    const deferred = {};
+    const lookupCalls = [];
+    const lib = createLibrary({
+      send: async () => {},
+      toast: () => {},
+      cache: async () => ({ bytes: 0, ids: [], pinned: [] }),
+      lookup: (id) => {
+        lookupCalls.push(id);
+        return new Promise((resolve, reject) => {
+          deferred[id] = { resolve, reject };
+        });
+      },
+    });
+    const host = document.createElement('div');
+    lib.mount(host);
+    await flushMicrotasks();
+    findButtonsByText(host, '+ Parça Ekle')[0].dispatchEvent('click');
+
+    const urlInput = host.querySelector('[aria-label="Parça bağlantısı"]');
+    const titleInput = host.querySelectorAll('input').find((i) => i.placeholder === 'Parça başlığı');
+    const artistInput = host.querySelectorAll('input').find((i) => i.placeholder === 'Sanatçı (isteğe bağlı)');
+    assert.ok(urlInput && titleInput && artistInput);
+
+    // Helper note mentions cached YouTube audio, not online playback
+    const note = host.querySelector('.ml-note');
+    assert.match(note.textContent, /önbellekten/);
+    assert.doesNotMatch(note.textContent, /çevrimiçi oynatılır/i);
+
+    // First YouTube link
+    const idA = 'yt:aaaaaaaaaaa';
+    urlInput.value = `https://www.youtube.com/watch?v=${idA.slice(3)}`;
+    urlInput.dispatchEvent('input');
+    // Re-inputting same id does not re-call lookup
+    urlInput.dispatchEvent('input');
+    assert.deepEqual(lookupCalls, [idA]);
+
+    // Switch to second YouTube link before A resolves
+    const idB = 'yt:bbbbbbbbbbb';
+    urlInput.value = `https://www.youtube.com/watch?v=${idB.slice(3)}`;
+    urlInput.dispatchEvent('input');
+    assert.deepEqual(lookupCalls, [idA, idB]);
+
+    // User types a custom title
+    titleInput.value = 'Benim Başlığım';
+    titleInput.dispatchEvent('input');
+
+    // Stale A resolves -> must be ignored
+    deferred[idA].resolve({ title: 'Stale Title', artist: 'Stale Artist' });
+    await flushMicrotasks();
+    assert.equal(host.querySelector('.ml-preview-title').textContent, 'YouTube Videosu');
+    assert.equal(titleInput.value, 'Benim Başlığım');
+
+    // Current B resolves -> updates preview and placeholders in place, preserves user value & same DOM node
+    deferred[idB].resolve({ title: 'Gerçek Başlık', artist: 'Gerçek Sanatçı' });
+    await flushMicrotasks();
+    assert.equal(host.querySelector('[aria-label="Parça bağlantısı"]'), urlInput);
+    assert.equal(host.querySelector('.ml-preview-title').textContent, 'Gerçek Başlık');
+    assert.equal(host.querySelector('.ml-preview-artist').textContent, 'Gerçek Sanatçı');
+    const thumb = host.querySelector('.ml-preview-thumb');
+    assert.equal(thumb.src, `https://i.ytimg.com/vi/${idB.slice(3)}/mqdefault.jpg`);
+    assert.equal(thumb.alt, '');
+    thumb.dispatchEvent('error');
+    assert.equal(thumb.classList.contains('hidden'), true);
+    assert.equal(titleInput.placeholder, 'Gerçek Başlık');
+    assert.equal(artistInput.placeholder, 'Gerçek Sanatçı');
+    assert.equal(titleInput.value, 'Benim Başlığım');
+    assert.equal(artistInput.value, '');
+
+    // Lookup failure keeps generic title
+    const idC = 'yt:ccccccccccc';
+    urlInput.value = `https://www.youtube.com/watch?v=${idC.slice(3)}`;
+    urlInput.dispatchEvent('input');
+    deferred[idC].reject(new Error('network'));
+    await flushMicrotasks();
+    assert.equal(host.querySelector('.ml-preview-title').textContent, 'YouTube Videosu');
+  } finally {
+    globalThis.document = prevDocument;
+  }
+});
+
+test('commitAdd for YouTube handles save vs queue/play, progress updates in place, and refreshes cache', async () => {
+  const { document } = createFakeDom();
+  const prevDocument = globalThis.document;
+  globalThis.document = document;
+  try {
+    const sent = [];
+    const imports = [];
+    let cacheCalls = 0;
+    let resolveImport;
+    const id = 'yt:dQw4w9WgXcQ';
+    const room = {
+      host_id: 'u1',
+      music: {
+        djs: [],
+        library: [],
+        playlists: [],
+        history: [],
+        channels: [{ id: 'c1', members: ['u1'], queue: [], index: 0, playing: false, updated_ms: 0 }],
+      },
+    };
+    const lib = createLibrary({
+      send: async (payload) => { sent.push(payload); },
+      toast: () => {},
+      cache: async () => {
+        cacheCalls += 1;
+        return { bytes: 100, ids: [id], pinned: [] };
+      },
+      lookup: async () => ({ title: 'Lookup Başlık', artist: 'Lookup Sanatçı' }),
+      importAudio: (target) => {
+        imports.push(target);
+        return new Promise((resolve) => { resolveImport = resolve; });
+      },
+    });
+    const host = document.createElement('div');
+    lib.mount(host);
+    lib.update(room, 'u1');
+
+    // Mode 'save': does not call importAudio, saves with duration_ms 0 and looked-up metadata
+    findButtonsByText(host, '+ Parça Ekle')[0].dispatchEvent('click');
+    let urlInput = host.querySelector('[aria-label="Parça bağlantısı"]');
+    urlInput.value = `https://www.youtube.com/watch?v=${id.slice(3)}`;
+    urlInput.dispatchEvent('input');
+    await flushMicrotasks();
+    findButtonsByText(host, 'Odaya kaydet')[0].dispatchEvent('click');
+    await flushMicrotasks();
+    assert.equal(imports.length, 0);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].mode, 'save');
+    assert.deepEqual(sent[0].track, {
+      id,
+      title: 'Lookup Başlık',
+      artist: 'Lookup Sanatçı',
+      duration_ms: 0,
+    });
+
+    // Mode 'queue': awaits importAudio('yt:ID'), updates progress node in place, uses user > looked-up > imported
+    const cacheBeforeQueue = cacheCalls;
+    findButtonsByText(host, '+ Parça Ekle')[0].dispatchEvent('click');
+    urlInput = host.querySelector('[aria-label="Parça bağlantısı"]');
+    urlInput.value = id;
+    urlInput.dispatchEvent('input');
+    await flushMicrotasks();
+    const titleInput = host.querySelectorAll('input').find((i) => i.placeholder === 'Lookup Başlık');
+    titleInput.value = 'Kullanıcı Başlık';
+    titleInput.dispatchEvent('input');
+
+    findButtonsByText(host, 'Sıraya Ekle')[0].dispatchEvent('click');
+    await flushMicrotasks();
+    assert.deepEqual(imports, [id]);
+
+    const statusNode = host.querySelector('[role="status"]');
+    assert.ok(statusNode);
+    lib.progress(id, 'İndiriliyor %40');
+    assert.equal(host.querySelector('[role="status"]'), statusNode);
+    assert.equal(statusNode.textContent, 'İndiriliyor %40');
+    assert.equal(statusNode.classList.contains('hidden'), false);
+    // Empty text clears it
+    lib.progress(id, '');
+    assert.equal(statusNode.textContent, '');
+    assert.equal(statusNode.classList.contains('hidden'), true);
+
+    resolveImport({ id, title: 'Imported Başlık', artist: 'Imported Sanatçı', duration_ms: 212000 });
+    await flushMicrotasks();
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1].mode, 'queue');
+    assert.deepEqual(sent[1].track, {
+      id,
+      title: 'Kullanıcı Başlık',
+      artist: 'Lookup Sanatçı',
+      duration_ms: 212000,
+    });
+    assert.ok(cacheCalls > cacheBeforeQueue);
+  } finally {
+    globalThis.document = prevDocument;
+  }
 });

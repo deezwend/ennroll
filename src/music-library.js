@@ -80,8 +80,16 @@ export function trackSourceUrl(id) {
   return '';
 }
 
+export function youtubeThumbUrl(id) {
+  const value = String(id ?? '');
+  if (!value.startsWith('yt:')) return '';
+  const vid = value.slice(3);
+  return YOUTUBE_ID_RE.test(vid) ? `https://i.ytimg.com/vi/${vid}/mqdefault.jpg` : '';
+}
+
 export function isCacheableId(id) {
-  return Boolean(id) && trackSourceKind(id) === 'audio';
+  const kind = trackSourceKind(id);
+  return Boolean(id) && (kind === 'audio' || kind === 'youtube');
 }
 
 export function formatDuration(ms) {
@@ -377,7 +385,7 @@ function createHiddenAudioFileInput() {
   return { holder, input: holder.querySelector('input') };
 }
 
-export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
+export function createLibrary({ send, toast, importAudio, cache, wheel, lookup } = {}) {
   const notify = (msg, isError = false) => {
     if (typeof toast === 'function') toast(msg, isError);
   };
@@ -390,6 +398,8 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
   let search = '';
   let addOpen = false;
   let busy = false;
+  let importingId = '';
+  let progressText = '';
   let editingTrackId = '';
   let editDraft = { heading: '', artist: '' };
   let confirmKey = '';
@@ -399,11 +409,16 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
   let cacheState = { bytes: 0, ids: [], pinned: [] };
   let cacheLoaded = false;
   let store = loadPersonalStore();
+  const lookupCache = new Map();
+  const lookupPending = new Set();
+  let drawerUpdatePreview = null;
+  let drawerProgressEl = null;
   let addDraft = {
     sourceUrl: '',
     pendingFile: null,
     parsed: null,
     imported: null,
+    lookedUp: null,
     heading: '',
     artist: '',
     duration_ms: 0,
@@ -545,17 +560,59 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
     }
   }
 
+  function syncProgressEl() {
+    if (!drawerProgressEl) return;
+    const show = Boolean(addOpen && busy && importingId && progressText);
+    drawerProgressEl.textContent = show ? progressText : '';
+    drawerProgressEl.classList.toggle('hidden', !show);
+  }
+
+  function progress(id, text) {
+    if (!addOpen || !busy || !importingId || String(id ?? '') !== importingId) return;
+    progressText = String(text ?? '');
+    syncProgressEl();
+  }
+
   function resetAddDraft() {
     addDraft = {
       sourceUrl: '',
       pendingFile: null,
       parsed: null,
       imported: null,
+      lookedUp: null,
       heading: '',
       artist: '',
       duration_ms: 0,
       error: '',
     };
+  }
+
+  function requestLookup(id) {
+    if (!id || typeof lookup !== 'function') return;
+    if (lookupCache.has(id) || lookupPending.has(id)) return;
+    lookupPending.add(id);
+    let pending;
+    try {
+      pending = Promise.resolve(lookup(id));
+    } catch (err) {
+      pending = Promise.reject(err);
+    }
+    pending
+      .then((info) => {
+        lookupPending.delete(id);
+        const title = clampText(info?.title || '', MAX_TITLE_LEN);
+        const artist = clampText(info?.artist || '', MAX_ARTIST_LEN);
+        const entry = title || artist ? { title, artist } : null;
+        lookupCache.set(id, entry);
+        if (addOpen && addDraft.parsed?.kind === 'youtube' && addDraft.parsed.id === id) {
+          addDraft.lookedUp = entry;
+          if (typeof drawerUpdatePreview === 'function') drawerUpdatePreview();
+        }
+      })
+      .catch(() => {
+        lookupPending.delete(id);
+        lookupCache.set(id, null);
+      });
   }
 
   function clearDraftFileInput() {
@@ -578,6 +635,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
       pendingFile: file,
       parsed: { ok: true, kind: 'audio', suggestedTitle: clampText(baseName || 'Ses Dosyası', MAX_TITLE_LEN) },
       imported: null,
+      lookedUp: null,
       heading: '',
       artist: '',
       duration_ms: 0,
@@ -590,6 +648,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
     addDraft.sourceUrl = value;
     addDraft.pendingFile = null;
     addDraft.imported = null;
+    addDraft.lookedUp = null;
     addDraft.error = '';
     if (!value.trim()) {
       addDraft.parsed = null;
@@ -602,6 +661,13 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
       return;
     }
     addDraft.parsed = parsed;
+    if (parsed.kind === 'youtube') {
+      if (lookupCache.has(parsed.id)) {
+        addDraft.lookedUp = lookupCache.get(parsed.id);
+      } else {
+        requestLookup(parsed.id);
+      }
+    }
     // Preserve manual edits while the source changes.
   }
 
@@ -632,15 +698,26 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
       return;
     }
 
+    const needsImport =
+      sourceParsed.kind === 'audio' || (sourceParsed.kind === 'youtube' && mode !== 'save');
     let finalTrack = null;
 
-    if (sourceParsed.kind === 'audio') {
-      if (addDraft.imported) {
+    if (needsImport) {
+      const reuseImported =
+        addDraft.imported && (!sourceParsed.id || addDraft.imported.id === sourceParsed.id);
+      if (reuseImported) {
+        const imported = addDraft.imported;
         finalTrack = normalizeTrack({
-          id: addDraft.imported.id,
-          title: clampText(addDraft.heading || addDraft.imported.title, MAX_TITLE_LEN),
-          artist: clampText(addDraft.artist || addDraft.imported.artist, MAX_ARTIST_LEN),
-          duration_ms: addDraft.imported.duration_ms || addDraft.duration_ms || 0,
+          id: imported.id,
+          title: clampText(
+            addDraft.heading || addDraft.lookedUp?.title || imported.title || sourceParsed.suggestedTitle,
+            MAX_TITLE_LEN,
+          ),
+          artist: clampText(
+            addDraft.artist || addDraft.lookedUp?.artist || imported.artist || '',
+            MAX_ARTIST_LEN,
+          ),
+          duration_ms: Number(imported.duration_ms) || addDraft.duration_ms || 0,
         });
       } else {
         if (typeof importAudio !== 'function') {
@@ -648,19 +725,27 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
           return;
         }
         busy = true;
+        importingId = sourceParsed.kind === 'youtube' ? sourceParsed.id : '';
+        progressText = '';
         addDraft.error = '';
         render();
         try {
-          const target = addDraft.pendingFile || sourceParsed.url;
+          const target =
+            sourceParsed.kind === 'youtube'
+              ? sourceParsed.id
+              : addDraft.pendingFile || sourceParsed.url;
           const imported = await importAudio(target);
           addDraft.imported = imported;
           const chosenTitle = clampText(
-            addDraft.heading || imported?.title || sourceParsed.suggestedTitle,
+            addDraft.heading || addDraft.lookedUp?.title || imported?.title || sourceParsed.suggestedTitle,
             MAX_TITLE_LEN,
           );
-          const chosenArtist = clampText(addDraft.artist || imported?.artist || '', MAX_ARTIST_LEN);
+          const chosenArtist = clampText(
+            addDraft.artist || addDraft.lookedUp?.artist || imported?.artist || '',
+            MAX_ARTIST_LEN,
+          );
           finalTrack = normalizeTrack({
-            id: imported?.id,
+            id: imported?.id || sourceParsed.id,
             title: chosenTitle,
             artist: chosenArtist,
             duration_ms: Number(imported?.duration_ms) || 0,
@@ -668,14 +753,32 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
           if (!finalTrack) throw new Error('Geçersiz ses kimliği');
         } catch (err) {
           busy = false;
-          const msg = err?.message || 'Ses dosyası içe aktarılamadı.';
+          importingId = '';
+          progressText = '';
+          const fallbackMsg =
+            sourceParsed.kind === 'youtube'
+              ? 'YouTube sesi indirilemedi.'
+              : 'Ses dosyası içe aktarılamadı.';
+          const msg = err?.message || fallbackMsg;
           addDraft.error = msg;
           notify(msg, true);
           render();
           return;
         }
         busy = false;
+        importingId = '';
+        progressText = '';
       }
+    } else if (sourceParsed.kind === 'youtube') {
+      finalTrack = normalizeTrack({
+        id: sourceParsed.id,
+        title: clampText(
+          addDraft.heading || addDraft.lookedUp?.title || sourceParsed.suggestedTitle,
+          MAX_TITLE_LEN,
+        ),
+        artist: clampText(addDraft.artist || addDraft.lookedUp?.artist || '', MAX_ARTIST_LEN),
+        duration_ms: 0,
+      });
     } else {
       finalTrack = normalizeTrack({
         id: sourceParsed.id,
@@ -702,7 +805,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
           if (mode === 'play') notify('Parça çalınıyor.');
           else if (mode === 'queue') notify('Parça sıraya eklendi.');
           else notify('Parça kütüphaneye kaydedildi.');
-          if (sourceParsed.kind === 'audio') refreshCache('stats');
+          if (needsImport) refreshCache('stats');
         },
       },
     );
@@ -762,7 +865,11 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
   function renderAddDrawer() {
     const panel = refs.addPanel;
     panel.classList.toggle('hidden', !addOpen);
-    if (!addOpen) return;
+    if (!addOpen) {
+      drawerUpdatePreview = null;
+      drawerProgressEl = null;
+      return;
+    }
 
     panel.replaceChildren();
     const head = el('div', 'ml-panel-head');
@@ -779,7 +886,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
       el(
         'div',
         'ml-note',
-        'Yalnızca paylaşma hakkın olan MP3, Ogg ve WAV dosyalarını ekle (en fazla 32 MiB). YouTube çevrimiçi oynatılır. Spotify bağlantıları yer imi olarak kaydedilir.',
+        'Yalnızca paylaşma hakkın olan MP3, Ogg ve WAV dosyalarını ekle (en fazla 32 MiB). YouTube sesleri her dinleyicinin bilgisayarına bir kez indirilir ve sonra önbellekten açılır. Spotify bağlantıları yer imi olarak kaydedilir.',
       ),
     );
 
@@ -805,6 +912,12 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
 
     const previewBox = el('div', 'ml-source-preview hidden');
     panel.append(previewBox);
+
+    const progressBox = el('div', 'ml-progress hidden');
+    progressBox.setAttribute('role', 'status');
+    progressBox.setAttribute('aria-live', 'polite');
+    drawerProgressEl = progressBox;
+    panel.append(progressBox);
 
     const errorBox = el('div', 'ml-banner is-danger hidden');
     panel.append(errorBox);
@@ -890,7 +1003,24 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
         const p = addDraft.parsed;
         previewBox.classList.remove('hidden');
         if (p.kind === 'youtube') {
-          previewBox.append(makeBadge('YouTube', 'is-youtube'), el('span', 'ml-grow', p.id));
+          const thumbUrl = youtubeThumbUrl(p.id);
+          if (thumbUrl) {
+            const img = el('img', 'ml-preview-thumb');
+            img.src = thumbUrl;
+            img.alt = '';
+            img.loading = 'lazy';
+            img.addEventListener('error', () => img.classList.add('hidden'));
+            previewBox.append(img);
+          }
+          const info = el('div', 'ml-preview-info');
+          const lookedUpTitle = addDraft.lookedUp?.title || '';
+          const lookedUpArtist = addDraft.lookedUp?.artist || '';
+          info.append(el('div', 'ml-preview-title', lookedUpTitle || p.suggestedTitle || p.id));
+          if (lookedUpArtist) info.append(el('div', 'ml-preview-artist', lookedUpArtist));
+          previewBox.append(makeBadge('YouTube', 'is-youtube'), info);
+          titleInput.placeholder = lookedUpTitle || p.suggestedTitle || 'Parça başlığı';
+          artistInput.placeholder = lookedUpArtist || 'Sanatçı (isteğe bağlı)';
+          return;
         } else if (p.kind === 'spotify') {
           previewBox.append(
             makeBadge('Spotify Yer İmi', 'is-spotify'),
@@ -901,13 +1031,18 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
           previewBox.append(makeBadge('HTTPS Ses', 'is-audio'), el('span', 'ml-grow', p.suggestedTitle || 'Ses'));
         }
         titleInput.placeholder = p.suggestedTitle || 'Parça başlığı';
+        artistInput.placeholder = 'Sanatçı (isteğe bağlı)';
         return;
       }
 
+      titleInput.placeholder = 'Parça başlığı';
+      artistInput.placeholder = 'Sanatçı (isteğe bağlı)';
       previewBox.classList.add('hidden');
     }
 
+    drawerUpdatePreview = updatePreview;
     updatePreview();
+    syncProgressEl();
   }
 
   function renderTrackCard(track, options = {}) {
@@ -932,6 +1067,18 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
 
     const card = el('div', isEditing ? 'ml-item is-editing' : 'ml-item');
     const top = el('div', 'ml-item-top');
+    const lead = el('div', 'ml-item-lead');
+    if (kind === 'youtube') {
+      const thumbUrl = youtubeThumbUrl(track.id);
+      if (thumbUrl) {
+        const thumb = el('img', 'ml-thumb');
+        thumb.src = thumbUrl;
+        thumb.alt = '';
+        thumb.loading = 'lazy';
+        thumb.addEventListener('error', () => thumb.classList.add('hidden'));
+        lead.append(thumb);
+      }
+    }
     const info = el('div', 'ml-item-info');
 
     const titleText = pEntry?.title || track.title || trackSourceLabel(track.id);
@@ -950,7 +1097,8 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
       meta.append(el('span', '', `${pEntry.play_count} kez çalındı`));
     }
     info.append(meta);
-    top.append(info);
+    lead.append(info);
+    top.append(lead);
 
     const rightControls = el('div', 'ml-item-actions');
     const favBtn = makeBtn(
@@ -1461,7 +1609,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
       const empty = el('div', 'ml-empty');
       empty.append(
         el('strong', '', 'Önbellekte ses dosyası yok'),
-        el('span', '', 'MP3, Ogg veya WAV parçalar indirildiğinde burada görünür.'),
+        el('span', '', 'MP3, Ogg, WAV veya YouTube parçaları indirildiğinde burada görünür.'),
       );
       body.append(empty);
       return;
@@ -1675,15 +1823,21 @@ export function createLibrary({ send, toast, importAudio, cache, wheel } = {}) {
     search = '';
     addOpen = false;
     busy = false;
+    importingId = '';
+    progressText = '';
     editingTrackId = '';
     confirmKey = '';
     selectedPlaylistId = '';
     newPlaylistName = '';
+    drawerUpdatePreview = null;
+    drawerProgressEl = null;
+    lookupCache.clear();
+    lookupPending.clear();
     resetAddDraft();
     clearDraftFileInput();
     if (refs?.searchInput) refs.searchInput.value = '';
     render();
   }
 
-  return { mount, update, reset };
+  return { mount, update, reset, progress };
 }

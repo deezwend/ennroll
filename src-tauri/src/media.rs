@@ -14,6 +14,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const MAX_BYTES: usize = 32 * 1024 * 1024;
+/// YouTube audio stays on this computer, so it may exceed the room transfer limit.
+const MAX_YOUTUBE_BYTES: usize = 100 * 1024 * 1024;
 
 const DEFAULT_QUOTA_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const HOST_QUOTA_BYTES: u64 = 5 * 1024 * 1024 * 1024;
@@ -32,6 +34,8 @@ enum AudioFormat {
     Mp3,
     Ogg,
     Wav,
+    M4a,
+    Webm,
 }
 
 impl AudioFormat {
@@ -40,6 +44,8 @@ impl AudioFormat {
             AudioFormat::Mp3 => "audio/mpeg",
             AudioFormat::Ogg => "audio/ogg",
             AudioFormat::Wav => "audio/wav",
+            AudioFormat::M4a => "audio/mp4",
+            AudioFormat::Webm => "audio/webm",
         }
     }
 }
@@ -65,6 +71,29 @@ pub fn read(id: &str) -> Result<Vec<u8>, String> {
         return Err("invalid media id".to_string());
     }
     with_default_cache(|cache| cache.read_verified(id))
+}
+
+fn youtube_key(video: &str) -> String {
+    format!("youtube:{video}")
+}
+
+pub fn read_youtube(video: &str) -> Option<Vec<u8>> {
+    with_default_cache(|cache| {
+        cache
+            .lookup_source(&youtube_key(video))?
+            .map(|id| cache.read_verified(&id))
+            .transpose()
+    })
+    .ok()
+    .flatten()
+}
+
+pub fn put_youtube(video: &str, data: &[u8], host: bool) -> Result<(), String> {
+    with_default_cache(|cache| cache.put_youtube(video, data, quota_for(host)))
+}
+
+pub fn tools_dir() -> Result<PathBuf, String> {
+    Ok(default_media_dir()?.with_file_name("tools"))
 }
 
 pub fn has(id: &str) -> bool {
@@ -383,14 +412,41 @@ impl CacheState {
     }
 
     fn put_bytes(&self, data: &[u8], quota: u64) -> Result<String, String> {
+        let format = detect_audio_format(data)
+            .ok_or_else(|| "unsupported audio format (expected MP3, Ogg, or WAV)".to_string())?;
+        self.store(data, format, MAX_BYTES, quota)
+    }
+
+    fn put_youtube(&self, video: &str, data: &[u8], quota: u64) -> Result<(), String> {
+        let format = detect_youtube_format(data).ok_or("YouTube ses biçimi desteklenmiyor.")?;
+        let id = self.store(data, format, MAX_YOUTUBE_BYTES, quota)?;
+        self.record_source(&youtube_key(video), &id)
+    }
+
+    /// Cache ids as the library knows them: `yt:ID` for videos, the content hash otherwise.
+    fn blob_for(&self, id: &str) -> Result<String, String> {
+        match id.strip_prefix("yt:") {
+            Some(video) => self
+                .lookup_source(&youtube_key(video))?
+                .ok_or_else(|| "media not found".to_string()),
+            None if valid_id(id) => Ok(id.to_string()),
+            None => Err("invalid media id".to_string()),
+        }
+    }
+
+    fn store(
+        &self,
+        data: &[u8],
+        format: AudioFormat,
+        limit: usize,
+        quota: u64,
+    ) -> Result<String, String> {
         if data.is_empty() {
             return Err("media data is empty".to_string());
         }
-        if data.len() > MAX_BYTES {
-            return Err(format!("media exceeds maximum size of {MAX_BYTES} bytes"));
+        if data.len() > limit {
+            return Err(format!("media exceeds maximum size of {limit} bytes"));
         }
-        let format = detect_audio_format(data)
-            .ok_or_else(|| "unsupported audio format (expected MP3, Ogg, or WAV)".to_string())?;
         let id = sha256_hex(data);
         let path = self.blob_path(&id)?;
         let size = data.len() as u64;
@@ -471,7 +527,7 @@ impl CacheState {
                 return Err(format!("media file missing: {e}"));
             }
         };
-        if meta.len() > MAX_BYTES as u64 {
+        if meta.len() > MAX_YOUTUBE_BYTES as u64 {
             let _ = self.remove_blob(id);
             return Err("media file exceeds maximum size".to_string());
         }
@@ -530,7 +586,11 @@ impl CacheState {
     fn stats(&self) -> Result<Value, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, size, pinned FROM blobs ORDER BY id ASC")
+            .prepare(
+                "SELECT COALESCE('yt:' || (SELECT substr(url, 9) FROM sources
+                     WHERE blob_id = blobs.id AND url LIKE 'youtube:%' LIMIT 1), id),
+                     size, pinned FROM blobs ORDER BY id ASC",
+            )
             .map_err(|e| format!("sqlite stats prepare failed: {e}"))?;
         let rows = stmt
             .query_map([], |r| {
@@ -582,9 +642,7 @@ impl CacheState {
                 self.stats()
             }
             "pin" | "unpin" => {
-                if !valid_id(id) {
-                    return Err("invalid media id".to_string());
-                }
+                let id = self.blob_for(id)?;
                 let flag = if op == "pin" { 1 } else { 0 };
                 let changed = self
                     .conn
@@ -601,6 +659,15 @@ impl CacheState {
             _ => Err(format!("unsupported media manage op: {op}")),
         }
     }
+}
+
+/// Containers accepted only from yt-dlp, not from room members or links.
+fn detect_youtube_format(data: &[u8]) -> Option<AudioFormat> {
+    if data.len() >= 12 && &data[4..8] == b"ftyp" {
+        return Some(AudioFormat::M4a);
+    }
+    data.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
+        .then_some(AudioFormat::Webm)
 }
 
 fn detect_audio_format(data: &[u8]) -> Option<AudioFormat> {
@@ -1035,6 +1102,24 @@ mod tests {
             .is_err());
         assert!(cache.put_bytes(&[], DEFAULT_QUOTA_BYTES).is_err());
         assert!(cache.put_bytes(&[0xFF; 8], DEFAULT_QUOTA_BYTES).is_err());
+    }
+
+    #[test]
+    fn youtube_audio_is_cached_by_video_id() {
+        let tmp = TempDir::new("youtube");
+        let cache = CacheState::open(tmp.path()).unwrap();
+        let data = b"\0\0\0\x1cftypisom....".to_vec();
+        assert!(cache.put_bytes(&data, 1000).is_err());
+        assert!(cache.put_youtube("dQw4w9WgXcQ", b"<html>", 1000).is_err());
+        cache.put_youtube("dQw4w9WgXcQ", &data, 1000).unwrap();
+        let stats = cache.manage("pin", "yt:dQw4w9WgXcQ").unwrap();
+        assert_eq!(stats["ids"], json!(["yt:dQw4w9WgXcQ"]));
+        assert_eq!(stats["pinned"], json!(["yt:dQw4w9WgXcQ"]));
+        assert_eq!(cache.manage("clear", "").unwrap()["bytes"], json!(data.len()));
+        cache.manage("unpin", "yt:dQw4w9WgXcQ").unwrap();
+        assert_eq!(cache.manage("clear", "").unwrap()["ids"], json!([]));
+        assert!(cache.manage("pin", "yt:dQw4w9WgXcQ").is_err());
+        assert!(cache.manage("pin", "yt:unknown").is_err());
     }
 
     #[test]

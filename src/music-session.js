@@ -1,10 +1,14 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { setupMusic } from './music.js';
 import { createLibrary } from './music-library.js';
 import { createPlayer } from './music-player.js';
 import { WheelRenderer } from './wheel.js';
 
 const isAudio = id => /^[a-f0-9]{64}$/.test(id);
+const isVideo = id => /^yt:[\w-]{11}$/.test(id);
+const lookup = id => invoke('youtube_info', { id });
+const PHASES = { setup: 'İlk kurulum', prepare: 'Hazırlanıyor…', download: 'İndiriliyor' };
 const cache = (op, id = '') => invoke('music_cache', { op, id });
 const pending = new Map();
 const metadata = new Map();
@@ -32,19 +36,20 @@ function getBlob(id) {
   if (!pending.has(id)) {
     pending.set(id, invoke('audio_bytes', { id }).then(buffer => {
       const bytes = new Uint8Array(buffer);
-      const type = bytes[0] === 79 ? 'audio/ogg' : bytes[0] === 82 ? 'audio/wav' : 'audio/mpeg';
+      const type = isVideo(id) ? (bytes[0] === 0x1a ? 'audio/webm' : 'audio/mp4') : bytes[0] === 79 ? 'audio/ogg' : bytes[0] === 82 ? 'audio/wav' : 'audio/mpeg';
       const blob = new Blob([bytes], { type });
-      tags(id, blob);
+      if (isAudio(id)) tags(id, blob);
       return blob;
-    }).finally(() => pending.delete(id)));
+    }, error => { throw new Error(String(error?.message || error)); }).finally(() => pending.delete(id)));
   }
   return pending.get(id);
 }
 
 async function importAudio(input) {
   try {
+    const video = isVideo(input);
     const remote = typeof input === 'string';
-    const id = remote ? await invoke('download_audio', { url: input })
+    const id = video ? input : remote ? await invoke('download_audio', { url: input })
       : await invoke('cache_audio', await input.arrayBuffer());
     const blob = await getBlob(id);
     const audio = new Audio();
@@ -59,9 +64,11 @@ async function importAudio(input) {
         audio.src = url;
       });
       if (!Number.isFinite(audio.duration) || audio.duration <= 0) throw new Error('Süre okunamadı.');
+      const duration_ms = Math.round(audio.duration * 1000);
+      if (video) return { id, duration_ms, ...await lookup(id).catch(() => ({})) };
       const name = remote ? new URL(input).pathname.split('/').pop() : input.name;
       const info = await tags(id, blob);
-      return { artist: info.artist, id, duration_ms: Math.round(audio.duration * 1000), title: info.name || name.replace(/\.[^.]+$/, '') };
+      return { artist: info.artist, id, duration_ms, title: info.name || name.replace(/\.[^.]+$/, '') };
     } finally {
       audio.removeAttribute('src');
       audio.load();
@@ -86,17 +93,34 @@ export function musicSession(toast) {
         if (isAudio(id)) await invoke('share_audio', { id, room: room.room_id, restore: false });
         action = { ...action, track: { ...action.track, added_by: me } };
       }
+      // Download before starting, so the person who presses play hears the beginning.
+      const video = action.op === 'enqueue' ? action.id : action.op === 'add' ? action.track.id : '';
+      if (action.mode === 'play' && isVideo(video)) {
+        const slow = setTimeout(() => toast('Parça indiriliyor, hazır olunca çalacak.'), 600);
+        await getBlob(video).finally(() => clearTimeout(slow));
+      }
       if (current !== epoch) throw new Error('Oda değişti.');
       await invoke('send_action', { action: { type: 'music', action } });
     } catch (error) {
-      if (action.op !== 'ended') toast(String(error?.message || error), true);
+      if (!['ended', 'unavailable', 'describe'].includes(action.op)) toast(String(error?.message || error), true);
       throw error;
     }
   };
-  const player = createPlayer({ send, toast, getBlob, embedUrl: () => invoke('youtube_player'), now: () => Date.now() + offset });
-  const library = createLibrary({ send, toast, importAudio, cache, wheel: tracks => spin(tracks) });
+  const player = createPlayer({ send, toast, getBlob: id => getBlob(id).then(blob => {
+    if (isVideo(id)) describe(id);
+    return blob;
+  }), now: () => Date.now() + offset });
+  const library = createLibrary({ send, toast, importAudio, cache, lookup, wheel: tracks => spin(tracks) });
   const artwork = async (element, track) => {
     const id = track?.id;
+    if (isVideo(id)) {
+      if (element.dataset.art === id) return;
+      element.dataset.art = id;
+      element.classList.add('has-cover');
+      element.style.backgroundImage = 'url("https://i.ytimg.com/vi/' + id.slice(3) + '/mqdefault.jpg")';
+      element.closest('.music-card')?.style.removeProperty('background-image');
+      return;
+    }
     const mine = joined();
     if (element.dataset.art === id && mine?.queue[mine.index] === id) return;
     element.dataset.art = id || '';
@@ -114,6 +138,19 @@ export function musicSession(toast) {
     } catch { element.dataset.art = ''; }
   };
   const ui = setupMusic({ send, library, player, toast, artwork });
+  listen('youtube_progress', ({ payload: { id, phase, percent } }) => {
+    const text = PHASES[phase] ? PHASES[phase] + (percent ? ' %' + percent : '') : '';
+    ui.progress(id, text);
+    library.progress(id, text);
+  });
+  // Tracks saved before their download have no name or length yet.
+  async function describe(id) {
+    const unnamed = () => room?.host_id === me && room?.music?.library.find(t => t.id === id && !t.duration_ms);
+    if (!unnamed()) return;
+    const current = epoch;
+    const info = await importAudio(id).catch(() => null);
+    if (info && current === epoch && unnamed()) send({ op: 'describe', title: '', artist: '', ...info }).catch(() => {});
+  }
   const panel = document.querySelector('#music-modal .music-modal-head-right');
   const draw = document.createElement('button');
   draw.className = 'btn btn-outline btn-sm';

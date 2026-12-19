@@ -244,6 +244,8 @@ function createSlider({ label, min = 0, max = 100, value = 0, compact = false, o
 }
 
 export function setupMusic({ send, library, player, toast, artwork } = {}) {
+  const progressText = new Map();
+
   let state = {
     room: null,
     me: '',
@@ -353,13 +355,7 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
   sidebar.append(sidebarHead, sidebarCreateForm, sidebarList, sidebarFooter);
   if (membersPanel) membersPanel.append(sidebar);
 
-  // --- Mount Floating Dock (#music-youtube + Compact Bar) ---
-  const dock = el('div', 'music-dock');
-  // Persistent container owned by player (do NOT clear contents or toggle hidden after creation)
-  const ytContainer = el('div', 'music-youtube');
-  ytContainer.hidden = true;
-  ytContainer.id = 'music-youtube';
-
+  // --- Mount Compact Bar ---
   const compactBar = el('section', 'music-compact hidden');
   compactBar.setAttribute('aria-label', 'Çalan parça');
 
@@ -441,9 +437,7 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
   compactControls.append(compactTransport, compactRight);
 
   compactBar.append(compactTop, compactSeek.el, compactControls);
-  dock.append(ytContainer);
   document.querySelector('.side-panel').append(compactBar);
-  document.body.append(dock);
 
   // --- Mount Expanded Music Dialog (kept alive permanently, library mounted ONCE) ---
   const modal = el('div', 'modal-backdrop hidden');
@@ -694,6 +688,57 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
     return tid ? trackMap.get(tid) || { id: tid, title: tid, artist: '', duration_ms: 0 } : null;
   }
 
+  function playerStatus() {
+    return typeof player?.status === 'function' ? player.status() : 'idle';
+  }
+
+  function statusNote(ch, track) {
+    if (!ch || !track) return '';
+    const joined = activeUserChannel();
+    if (!joined || joined.id !== ch.id) return '';
+    const text = progressText.get(track.id);
+    if (text) return text;
+    const st = playerStatus();
+    if (st === 'loading') return 'Hazırlanıyor…';
+    if (st === 'failed') return 'Parça açılamadı';
+    return '';
+  }
+
+  function compactSubText(ch, track) {
+    const note = statusNote(ch, track);
+    if (note) return note;
+    return track
+      ? `${ch.name}${track.artist ? ' · ' + track.artist : ''}`
+      : `${ch.name} · Kütüphaneden parça ekle`;
+  }
+
+  function npArtistText(ch, track) {
+    const note = statusNote(ch, track);
+    if (note) return note;
+    return track
+      ? track.artist || ''
+      : (ch ? 'Sağdaki kütüphaneden parça ekleyebilirsin.' : 'Bir müzik kanalı oluştur veya katıl.');
+  }
+
+  function syncStatusText() {
+    if (!state.room) return;
+    const trackMap = buildTrackMap(musicData());
+
+    const active = activeUserChannel();
+    if (active) {
+      const tr = currentTrack(active, trackMap);
+      const next = compactSubText(active, tr);
+      if (compactSub.textContent !== next) compactSub.textContent = next;
+    }
+
+    if (state.dialogOpen) {
+      const viewed = viewedChannel();
+      const tr = currentTrack(viewed, trackMap);
+      const next = npArtistText(viewed, tr);
+      if (npArtist.textContent !== next) npArtist.textContent = next;
+    }
+  }
+
   function computePositionMs(ch, track) {
     if (!ch) return 0;
     if (state.pendingSeekMs !== null && Date.now() < state.seekingUntil) {
@@ -863,9 +908,7 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
     artwork?.(compactBadge, track);
     compactBadge.classList.toggle('is-playing', Boolean(ch.playing && track));
     compactTitle.textContent = track ? track.title : 'Sıra boş';
-    compactSub.textContent = track
-      ? `${ch.name}${track.artist ? ' · ' + track.artist : ''}`
-      : `${ch.name} · Kütüphaneden parça ekle`;
+    compactSub.textContent = compactSubText(ch, track);
 
     compactPlayBtn.replaceChildren(makeSvg(ch.playing ? 'pause' : 'play', 15));
     compactPlayBtn.dataset.tip = ch.playing ? 'Duraklat' : 'Oynat';
@@ -1118,7 +1161,7 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
     artwork?.(npArt, track);
     npArt.classList.toggle('is-playing', Boolean(ch?.playing && track));
     npTitle.textContent = track ? track.title : (ch ? 'Sıra boş' : 'Kanal seçilmedi');
-    npArtist.textContent = track ? track.artist || '' : (ch ? 'Sağdaki kütüphaneden parça ekleyebilirsin.' : 'Bir müzik kanalı oluştur veya katıl.');
+    npArtist.textContent = npArtistText(ch, track);
     if (track?.added_by) {
       const adder = userMap.get(track.added_by)?.name || '';
       npExtra.textContent = adder ? `Ekleyen: ${adder}` : '';
@@ -1168,6 +1211,7 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
 
   function updateProgressTick() {
     if (!state.room) return;
+    syncStatusText();
     const trackMap = buildTrackMap(musicData());
 
     const active = activeUserChannel();
@@ -1210,7 +1254,16 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
     if (state.dialogOpen) renderDialog();
   }
 
+  function progress(trackId, text) {
+    if (!trackId) return;
+    const msg = typeof text === 'string' ? text.trim() : '';
+    if (msg) progressText.set(trackId, msg);
+    else progressText.delete(trackId);
+    syncStatusText();
+  }
+
   function reset() {
+    progressText.clear();
     state.room = null;
     state.me = '';
     state.selectedChannelId = null;
@@ -1232,5 +1285,5 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
   }
 
 
-  return { update, reset, duck };
+  return { update, reset, duck, progress };
 }

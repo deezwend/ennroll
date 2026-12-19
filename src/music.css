@@ -1,4 +1,4 @@
-/* MUSIC CHANNELS: Sidebar, Compact Now-Playing Bar, YouTube Dock & Expanded Dialog */
+/* MUSIC CHANNELS: Sidebar, Compact Now-Playing Bar & Expanded Dialog */
 
 /* --- SIDEBAR SECTION (inside .members-panel, below #room-users) --- */
 .members-panel > #room-users {
@@ -355,42 +355,6 @@
 .members-collapsed .music-sidebar-footer .btn {
   padding: 6px 0;
   justify-content: center;
-}
-
-/* --- FLOATING DOCK: YouTube player + Compact now-playing bar --- */
-.music-dock {
-  position: fixed;
-  right: 18px;
-  bottom: 142px;
-  z-index: 80;
-  width: min(352px, calc(100vw - 24px));
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  pointer-events: none;
-}
-
-.music-dock > * {
-  pointer-events: auto;
-}
-
-/* Persistent visible container for active yt: tracks (minimum 300x200) */
-.music-youtube {
-  min-width: 300px;
-  min-height: 200px;
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  background: #000;
-  border: var(--border-w) solid var(--border-strong);
-  border-radius: var(--radius);
-  overflow: hidden;
-}
-
-.music-youtube iframe {
-  width: 100%;
-  height: 100%;
-  border: 0;
-  display: block;
 }
 
 /* Compact bar */
@@ -860,6 +824,7 @@
 .music-np-artist {
   font-size: var(--font-size-sm);
   color: var(--text-2);
+  min-height: 1.3em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1213,12 +1178,6 @@
 }
 
 @media (max-width: 520px) {
-  .music-dock {
-    right: 10px;
-    bottom: 10px;
-    width: calc(100vw - 20px);
-  }
-
   .music-modal-card {
     width: calc(100vw - 12px);
     height: 92vh;
@@ -1237,12 +1196,4 @@
 
 .music-np-art.has-cover, .music-compact-badge.has-cover { background-size: cover; }
 .has-cover > svg { visibility: hidden; }
-.music-sidebar [hidden], .music-modal-card [hidden], .music-youtube[hidden] { display: none; }
-.music-dock:has(.music-youtube:not([hidden])) { z-index: 151; }
-body:has(#music-modal:not(.hidden)) .music-dock {
-  left: calc(50% - min(540px, 50vw - 14px) + 14px);
-  top: calc(50% - min(43vh, 390px) + 70px);
-  bottom: auto;
-}
-body:has(.music-youtube:not([hidden])) .music-col-main { padding-top: 220px; }
-body:has(.music-youtube:not([hidden])) .music-main-scroll { min-height: 0; }
+.music-sidebar [hidden], .music-modal-card [hidden] { display: none; }

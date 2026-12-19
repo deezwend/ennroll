@@ -64,6 +64,10 @@ pub struct Channel {
     pub votes: Vec<String>,
     #[serde(default)]
     pub picker: String,
+    #[serde(default)]
+    pub unavailable: Vec<String>,
+    #[serde(default)]
+    pub fail_skips: usize,
 }
 
 fn default_repeat() -> String {
@@ -85,6 +89,8 @@ impl Channel {
             shuffle: false,
             votes: Vec::new(),
             picker: String::new(),
+            unavailable: Vec::new(),
+            fail_skips: 0,
         }
     }
 
@@ -98,6 +104,15 @@ impl Channel {
 
     fn has_majority_vote(&self) -> bool {
         !self.members.is_empty() && self.votes.len().saturating_mul(2) > self.members.len()
+    }
+
+    fn all_unavailable(&self) -> bool {
+        !self.members.is_empty() && self.members.iter().all(|m| self.unavailable.contains(m))
+    }
+
+    fn clear_unavailable(&mut self) {
+        self.unavailable.clear();
+        self.fail_skips = 0;
     }
 }
 
@@ -185,6 +200,13 @@ fn is_valid_track_id(id: &str) -> bool {
 
 fn is_valid_repeat(value: &str) -> bool {
     matches!(value, "off" | "one" | "all")
+}
+
+fn is_placeholder_yt_title(title: &str) -> bool {
+    matches!(
+        title.trim(),
+        "" | "YouTube Videosu" | "YouTube Music Parçası" | "YouTube"
+    )
 }
 
 fn pick_other_index(len: usize, current: usize, seed: u64) -> usize {
@@ -317,6 +339,7 @@ impl Music {
                         let had = ch.members.len();
                         ch.members.retain(|m| m != actor);
                         ch.votes.retain(|v| v != actor);
+                        ch.unavailable.retain(|u| u != actor);
                         if ch.members.len() != had {
                             left_idx = Some(i);
                         }
@@ -347,6 +370,7 @@ impl Music {
                 let ch = &mut self.channels[target_idx];
                 ch.members.retain(|m| m != actor);
                 ch.votes.retain(|v| v != actor);
+                ch.unavailable.retain(|u| u != actor);
                 self.after_member_removed(target_idx, now);
                 Ok(())
             }
@@ -475,6 +499,42 @@ impl Music {
                 }
                 self.enqueue_track(idx, track_id.to_string(), mode == "play", now)
             }
+            "describe" => {
+                self.require_host(actor, host)?;
+                let track_id = req_str(&action, "id", "Parça kimliği gerekli.")?.trim();
+                let track = self
+                    .library
+                    .iter_mut()
+                    .find(|t| t.id == track_id)
+                    .ok_or_else(|| "Parça kitaplıkta bulunamadı.".to_string())?;
+                if !track.id.starts_with("yt:") {
+                    return Ok(());
+                }
+                if track.duration_ms == 0 {
+                    if let Some(dur) = action.get("duration_ms").and_then(Value::as_u64) {
+                        if dur > 0 {
+                            track.duration_ms = dur.min(MAX_TRACK_DURATION_MS);
+                        }
+                    }
+                }
+                if is_placeholder_yt_title(&track.title) {
+                    if let Some(raw_title) = opt_str(&action, "title") {
+                        let title = sanitize_text(raw_title, MAX_TITLE_CHARS);
+                        if !title.is_empty() {
+                            track.title = title;
+                        }
+                    }
+                    if track.artist.trim().is_empty() {
+                        if let Some(raw_artist) = opt_str(&action, "artist") {
+                            let artist = sanitize_text(raw_artist, MAX_ARTIST_CHARS);
+                            if !artist.is_empty() {
+                                track.artist = artist;
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }
             "forget" => {
                 self.require_manager(actor, host)?;
                 let track_id = req_str(&action, "id", "Parça kimliği gerekli.")?;
@@ -589,6 +649,7 @@ impl Music {
                 if was_empty {
                     ch.index = 0;
                     ch.position_ms = 0;
+                    ch.clear_unavailable();
                     ch.updated_ms = now;
                 }
                 Ok(())
@@ -631,6 +692,7 @@ impl Music {
                     return Ok(());
                 }
                 ch.playing = true;
+                ch.clear_unavailable();
                 ch.updated_ms = now;
                 if let Some(id) = started_track {
                     self.push_history(id);
@@ -656,6 +718,7 @@ impl Music {
                     return Err("Sırada oynatılacak parça yok.".to_string());
                 }
                 ch.position_ms = raw_pos.min(limit);
+                ch.clear_unavailable();
                 ch.updated_ms = now;
                 Ok(())
             }
@@ -680,6 +743,7 @@ impl Music {
                 let ch = &mut self.channels[ch_idx];
                 if elapsed > PREV_RESTART_THRESHOLD_MS {
                     ch.position_ms = 0;
+                    ch.clear_unavailable();
                     ch.updated_ms = now;
                     return Ok(());
                 }
@@ -692,6 +756,7 @@ impl Music {
                 }
                 ch.position_ms = 0;
                 ch.votes.clear();
+                ch.clear_unavailable();
                 ch.updated_ms = now;
                 let track = ch.current_track_id().map(str::to_string);
                 if ch.playing {
@@ -727,6 +792,29 @@ impl Music {
                     return Err("Eski parça bitiş bildirimi yok sayıldı.".to_string());
                 }
                 self.advance_channel(ch_idx, now, false);
+                Ok(())
+            }
+            "unavailable" => {
+                let ch_id = req_str(&action, "channel", "Kanal belirtilmedi.")?;
+                let track_id = req_str(&action, "id", "Parça kimliği gerekli.")?;
+                let updated_ms = req_u64(&action, "updated_ms", "Zaman damgası gerekli.")?;
+                let ch_idx = self.channel_index(ch_id)?;
+                let ch = &mut self.channels[ch_idx];
+                if !ch.is_member(actor) {
+                    return Err("Hata bildirmek için önce kanala katılmalısınız.".to_string());
+                }
+                if !ch.playing
+                    || ch.current_track_id() != Some(track_id)
+                    || ch.updated_ms != updated_ms
+                {
+                    return Ok(());
+                }
+                if !ch.unavailable.iter().any(|u| u == actor) {
+                    ch.unavailable.push(actor.to_string());
+                }
+                if ch.all_unavailable() {
+                    self.skip_unavailable(ch_idx, now);
+                }
                 Ok(())
             }
             "vote" => {
@@ -779,6 +867,7 @@ impl Music {
                     return Err("Geçersiz sıra numarası.".to_string());
                 }
                 if target == ch.index {
+                    ch.clear_unavailable();
                     ch.updated_ms = now;
                 }
                 ch.queue.remove(target);
@@ -787,6 +876,7 @@ impl Music {
                     ch.playing = false;
                     ch.position_ms = 0;
                     ch.votes.clear();
+                    ch.clear_unavailable();
                 } else if target < ch.index {
                     ch.index -= 1;
                 } else if target == ch.index {
@@ -834,6 +924,7 @@ impl Music {
                 ch.playing = false;
                 ch.position_ms = 0;
                 ch.votes.clear();
+                ch.clear_unavailable();
                 ch.updated_ms = now;
                 Ok(())
             }
@@ -848,6 +939,7 @@ impl Music {
             let was_member = ch.members.iter().any(|m| m == user);
             ch.members.retain(|m| m != user);
             ch.votes.retain(|v| v != user);
+            ch.unavailable.retain(|u| u != user);
             if was_member {
                 self.after_member_removed(i, now);
             }
@@ -860,6 +952,7 @@ impl Music {
             ch.members.clear();
             ch.picker.clear();
             ch.votes.clear();
+            ch.clear_unavailable();
             ch.playing = false;
             ch.updated_ms = now;
         }
@@ -962,6 +1055,7 @@ impl Music {
         let ch = &mut self.channels[ch_idx];
         ch.position_ms = if dur > 0 { pos.min(dur) } else { pos };
         ch.playing = false;
+        ch.clear_unavailable();
         ch.updated_ms = now;
     }
 
@@ -975,10 +1069,16 @@ impl Music {
                 self.pause_channel(ch_idx, now);
             }
             self.channels[ch_idx].votes.clear();
+            self.channels[ch_idx].clear_unavailable();
         } else if self.channels[ch_idx].has_majority_vote()
             && !self.channels[ch_idx].queue.is_empty()
         {
             self.advance_channel(ch_idx, now, true);
+        } else if self.channels[ch_idx].playing
+            && self.channels[ch_idx].all_unavailable()
+            && !self.channels[ch_idx].queue.is_empty()
+        {
+            self.skip_unavailable(ch_idx, now);
         }
     }
 
@@ -1001,17 +1101,55 @@ impl Music {
             ch.position_ms = 0;
             ch.playing = true;
             ch.votes.clear();
+            ch.clear_unavailable();
             ch.updated_ms = now;
             self.push_history(track_id);
         } else if was_empty {
             ch.index = 0;
             ch.position_ms = 0;
+            ch.clear_unavailable();
             ch.updated_ms = now;
         }
         Ok(())
     }
 
+    fn skip_unavailable(&mut self, ch_idx: usize, now: u64) {
+        let len = self.channels[ch_idx].queue.len();
+        if len == 0 {
+            let ch = &mut self.channels[ch_idx];
+            ch.index = 0;
+            ch.playing = false;
+            ch.position_ms = 0;
+            ch.votes.clear();
+            ch.clear_unavailable();
+            ch.updated_ms = now;
+            return;
+        }
+        let next_skips = self.channels[ch_idx].fail_skips.saturating_add(1);
+        if next_skips >= len {
+            let ch = &mut self.channels[ch_idx];
+            ch.playing = false;
+            ch.position_ms = 0;
+            ch.votes.clear();
+            ch.clear_unavailable();
+            ch.updated_ms = now;
+            return;
+        }
+        self.channels[ch_idx].fail_skips = next_skips;
+        self.advance_channel_inner(ch_idx, now, true, false);
+    }
+
     fn advance_channel(&mut self, ch_idx: usize, now: u64, manual: bool) {
+        self.advance_channel_inner(ch_idx, now, manual, true);
+    }
+
+    fn advance_channel_inner(
+        &mut self,
+        ch_idx: usize,
+        now: u64,
+        manual: bool,
+        reset_fail_skips: bool,
+    ) {
         let ch = &mut self.channels[ch_idx];
         let len = ch.queue.len();
         if len == 0 {
@@ -1019,6 +1157,7 @@ impl Music {
             ch.playing = false;
             ch.position_ms = 0;
             ch.votes.clear();
+            ch.clear_unavailable();
             ch.updated_ms = now;
             return;
         }
@@ -1026,6 +1165,10 @@ impl Music {
         if !manual && ch.repeat == "one" {
             ch.position_ms = 0;
             ch.votes.clear();
+            ch.unavailable.clear();
+            if reset_fail_skips {
+                ch.fail_skips = 0;
+            }
             ch.updated_ms = now;
             let id = ch.current_track_id().map(str::to_string);
             if ch.playing {
@@ -1046,12 +1189,17 @@ impl Music {
             ch.playing = false;
             ch.position_ms = 0;
             ch.votes.clear();
+            ch.clear_unavailable();
             ch.updated_ms = now;
             return;
         }
 
         ch.position_ms = 0;
         ch.votes.clear();
+        ch.unavailable.clear();
+        if reset_fail_skips {
+            ch.fail_skips = 0;
+        }
         ch.updated_ms = now;
         let id = ch.current_track_id().map(str::to_string);
         if ch.playing {
@@ -1093,6 +1241,7 @@ fn remove_track_occurrences(ch: &mut Channel, track_id: &str, now: u64) {
         ch.playing = false;
         ch.position_ms = 0;
         ch.votes.clear();
+        ch.clear_unavailable();
         ch.updated_ms = now;
         return;
     }
@@ -1101,6 +1250,7 @@ fn remove_track_occurrences(ch: &mut Channel, track_id: &str, now: u64) {
     if removed_current {
         ch.position_ms = 0;
         ch.votes.clear();
+        ch.clear_unavailable();
         if ch.index >= ch.queue.len() {
             ch.index = 0;
             ch.playing = false;
@@ -1569,5 +1719,464 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m.channels.len(), 1);
+    }
+
+    fn setup_playing_yt_channel(
+        members: &[&str],
+        tracks: &[(&str, &str, u64)],
+        repeat: &str,
+        shuffle: bool,
+    ) -> (Music, Vec<String>) {
+        let mut m = Music::default();
+        let u = users();
+        for user in members {
+            m.apply(
+                user,
+                "host",
+                &u,
+                json!({"op": "join", "channel": DEFAULT_CHANNEL_ID}),
+                10,
+            )
+            .unwrap();
+        }
+        for (i, (id, title, dur)) in tracks.iter().enumerate() {
+            let mode = if i == 0 { "play" } else { "queue" };
+            m.apply(
+                "host",
+                "host",
+                &u,
+                json!({"op": "add", "channel": DEFAULT_CHANNEL_ID, "mode": mode, "track": track(id, title, *dur)}),
+                100,
+            )
+            .unwrap();
+        }
+        m.apply(
+            "host",
+            "host",
+            &u,
+            json!({"op": "repeat", "channel": DEFAULT_CHANNEL_ID, "value": repeat}),
+            100,
+        )
+        .unwrap();
+        if shuffle {
+            m.apply(
+                "host",
+                "host",
+                &u,
+                json!({"op": "shuffle", "channel": DEFAULT_CHANNEL_ID}),
+                100,
+            )
+            .unwrap();
+        }
+        (m, u)
+    }
+
+    #[test]
+    fn unavailable_single_failure_does_not_skip_and_all_failures_skip() {
+        let yt_b = "yt:abcdefghijk";
+        let (mut m, u) =
+            setup_playing_yt_channel(&["alice", "bob"], &[(YT_ID, "A", 10_000), (yt_b, "B", 10_000)], "off", false);
+        let ts = m.channels[0].updated_ms;
+
+        // Non-member rejected.
+        assert!(m
+            .apply(
+                "carol",
+                "host",
+                &u,
+                json!({"op": "unavailable", "channel": DEFAULT_CHANNEL_ID, "id": YT_ID, "updated_ms": ts}),
+                110,
+            )
+            .is_err());
+
+        // Single failure and duplicate report do not skip.
+        m.apply(
+            "alice",
+            "host",
+            &u,
+            json!({"op": "unavailable", "channel": DEFAULT_CHANNEL_ID, "id": YT_ID, "updated_ms": ts}),
+            120,
+        )
+        .unwrap();
+        m.apply(
+            "alice",
+            "host",
+            &u,
+            json!({"op": "unavailable", "channel": DEFAULT_CHANNEL_ID, "id": YT_ID, "updated_ms": ts}),
+            125,
+        )
+        .unwrap();
+        assert_eq!(m.channels[0].index, 0);
+        assert!(m.channels[0].playing);
+        assert_eq!(m.channels[0].unavailable, vec!["alice"]);
+
+        // Second member fails -> skips to next track and clears reports.
+        m.apply(
+            "bob",
+            "host",
+            &u,
+            json!({"op": "unavailable", "channel": DEFAULT_CHANNEL_ID, "id": YT_ID, "updated_ms": ts}),
+            130,
+        )
+        .unwrap();
+        assert_eq!(m.channels[0].index, 1);
+        assert!(m.channels[0].playing);
+        assert!(m.channels[0].unavailable.is_empty());
+        assert_eq!(m.channels[0].fail_skips, 1);
+        assert_eq!(m.channels[0].updated_ms, 130);
+    }
+
+    #[test]
+    fn unavailable_stale_and_paused_reports_ignored() {
+        let yt_b = "yt:abcdefghijk";
+        let (mut m, u) =
+            setup_playing_yt_channel(&["alice"], &[(YT_ID, "A", 10_000), (yt_b, "B", 10_000)], "off", false);
+        let ts = m.channels[0].updated_ms;
+
+        // Wrong track id -> Ok, no change.
+        m.apply(
+            "alice",
+            "host",
+            &u,
+            json!({"op": "unavailable", "channel": DEFAULT_CHANNEL_ID, "id": yt_b, "updated_ms": ts}),
+            110,
+        )
+        .unwrap();
+        assert_eq!(m.channels[0].index, 0);
+        assert!(m.channels[0].unavailable.is_empty());
+
+        // Wrong updated_ms -> Ok, no change.
+        m.apply(
+            "alice",
+            "host",
+            &u,
+            json!({"op": "unavailable", "channel": DEFAULT_CHANNEL_ID, "id": YT_ID, "updated_ms": ts + 1}),
+            115,
+        )
+        .unwrap();
+        assert_eq!(m.channels[0].index, 0);
+        assert!(m.channels[0].unavailable.is_empty());
+
+        // Paused channel -> Ok, no change.
+        m.apply(
+            "host",
+            "host",
+            &u,
+            json!({"op": "pause", "channel": DEFAULT_CHANNEL_ID}),
+            120,
+        )
+        .unwrap();
+        let paused_ts = m.channels[0].updated_ms;
+        m.apply(
+            "alice",
+            "host",
+            &u,
+            json!({"op": "unavailable", "channel": DEFAULT_CHANNEL_ID, "id": YT_ID, "updated_ms": paused_ts}),
+            125,
+        )
+        .unwrap();
+        assert_eq!(m.channels[0].index, 0);
+        assert!(!m.channels[0].playing);
+        assert!(m.channels[0].unavailable.is_empty());
+    }
+
+    #[test]
+    fn unavailable_all_failing_queue_pauses_in_all_modes() {
+        let yt_b = "yt:abcdefghijk";
+        let yt_c = "yt:lmnopqrstuv";
+
+        // Repeat all
+        let (mut m, u) = setup_playing_yt_channel(
+            &["alice"],
+            &[(YT_ID, "A", 10_000), (yt_b, "B", 10_000)],
+            "all",
+            false,
+        );
+        let mut now = 200;
+        for _ in 0..2 {
+            let id = m.channels[0].current_track_id().unwrap().to_string();
+            let ts = m.channels[0].updated_ms;
+            m.apply(
+                "alice",
+                "host",
+                &u,
+                json!({"op": "unavailable", "channel": DEFAULT_CHANNEL_ID, "id": id, "updated_ms": ts}),
+                now,
+            )
+            .unwrap();
+            now += 10;
+        }
+        assert!(!m.channels[0].playing);
+        assert!(m.channels[0].unavailable.is_empty());
+        assert_eq!(m.channels[0].fail_skips, 0);
+
+        // Repeat one (forced advance moves to next track, then stops)
+        let (mut m, u) = setup_playing_yt_channel(
+            &["alice"],
+            &[(YT_ID, "A", 10_000), (yt_b, "B", 10_000)],
+            "one",
+            false,
+        );
+        let id = m.channels[0].current_track_id().unwrap().to_string();
+        let ts = m.channels[0].updated_ms;
+        m.apply(
+            "alice",
+            "host",
+            &u,
+            json!({"op": "unavailable", "channel": DEFAULT_CHANNEL_ID, "id": id, "updated_ms": ts}),
+            200,
+        )
+        .unwrap();
+        assert_eq!(m.channels[0].index, 1);
+        assert!(m.channels[0].playing);
+
+        let id = m.channels[0].current_track_id().unwrap().to_string();
+        let ts = m.channels[0].updated_ms;
+        m.apply(
+            "alice",
+            "host",
+            &u,
+            json!({"op": "unavailable", "channel": DEFAULT_CHANNEL_ID, "id": id, "updated_ms": ts}),
+            210,
+        )
+        .unwrap();
+        assert!(!m.channels[0].playing);
+        assert_eq!(m.channels[0].fail_skips, 0);
+
+        // Shuffle
+        let (mut m, u) = setup_playing_yt_channel(
+            &["alice"],
+            &[(YT_ID, "A", 10_000), (yt_b, "B", 10_000), (yt_c, "C", 10_000)],
+            "all",
+            true,
+        );
+        for step in 0..3 {
+            assert!(m.channels[0].playing);
+            let id = m.channels[0].current_track_id().unwrap().to_string();
+            let ts = m.channels[0].updated_ms;
+            m.apply(
+                "alice",
+                "host",
+                &u,
+                json!({"op": "unavailable", "channel": DEFAULT_CHANNEL_ID, "id": id, "updated_ms": ts}),
+                300 + step * 10,
+            )
+            .unwrap();
+        }
+        assert!(!m.channels[0].playing);
+        assert_eq!(m.channels[0].fail_skips, 0);
+
+        // Single-item queue under repeat all / one / shuffle
+        for (repeat, shuffle) in [("all", false), ("one", false), ("off", true)] {
+            let (mut m, u) =
+                setup_playing_yt_channel(&["alice"], &[(YT_ID, "A", 10_000)], repeat, shuffle);
+            let ts = m.channels[0].updated_ms;
+            m.apply(
+                "alice",
+                "host",
+                &u,
+                json!({"op": "unavailable", "channel": DEFAULT_CHANNEL_ID, "id": YT_ID, "updated_ms": ts}),
+                400,
+            )
+            .unwrap();
+            assert!(!m.channels[0].playing);
+            assert_eq!(m.channels[0].fail_skips, 0);
+        }
+    }
+
+    #[test]
+    fn unavailable_leaving_or_disconnecting_member_triggers_skip() {
+        let yt_b = "yt:abcdefghijk";
+        let (mut m, u) =
+            setup_playing_yt_channel(&["alice", "bob"], &[(YT_ID, "A", 10_000), (yt_b, "B", 10_000)], "off", false);
+        let ts = m.channels[0].updated_ms;
+
+        // Alice fails, bob hasn't -> still on track 0.
+        m.apply(
+            "alice",
+            "host",
+            &u,
+            json!({"op": "unavailable", "channel": DEFAULT_CHANNEL_ID, "id": YT_ID, "updated_ms": ts}),
+            110,
+        )
+        .unwrap();
+        assert_eq!(m.channels[0].index, 0);
+
+        // Bob leaves -> alice is the only remaining member and has failed -> skip.
+        m.apply(
+            "bob",
+            "host",
+            &u,
+            json!({"op": "leave", "channel": DEFAULT_CHANNEL_ID}),
+            120,
+        )
+        .unwrap();
+        assert_eq!(m.channels[0].index, 1);
+        assert!(m.channels[0].playing);
+        assert!(m.channels[0].unavailable.is_empty());
+
+        // Also verify disconnect path when alice joins back and bob disconnects.
+        let (mut m, u) =
+            setup_playing_yt_channel(&["alice", "bob"], &[(YT_ID, "A", 10_000), (yt_b, "B", 10_000)], "off", false);
+        let ts = m.channels[0].updated_ms;
+        m.apply(
+            "alice",
+            "host",
+            &u,
+            json!({"op": "unavailable", "channel": DEFAULT_CHANNEL_ID, "id": YT_ID, "updated_ms": ts}),
+            110,
+        )
+        .unwrap();
+        m.disconnect("bob", 120);
+        assert_eq!(m.channels[0].index, 1);
+        assert!(m.channels[0].playing);
+        assert!(m.channels[0].unavailable.is_empty());
+    }
+
+    #[test]
+    fn old_channel_json_deserializes_with_defaults() {
+        let raw = json!({
+            "id": "general",
+            "name": "Genel Müzik",
+            "members": ["alice"],
+            "queue": [YT_ID],
+            "index": 0,
+            "playing": true,
+            "position_ms": 1000,
+            "updated_ms": 2000,
+            "repeat": "off",
+            "shuffle": false,
+            "votes": [],
+            "picker": ""
+        });
+        let ch: Channel = serde_json::from_value(raw).unwrap();
+        assert!(ch.unavailable.is_empty());
+        assert_eq!(ch.fail_skips, 0);
+    }
+
+    #[test]
+    fn describe_permissions_and_no_overwrite() {
+        let mut m = Music::default();
+        let u = users();
+
+        // Add placeholder YT track with empty artist and 0 duration.
+        m.apply(
+            "host",
+            "host",
+            &u,
+            json!({
+                "op": "add",
+                "mode": "save",
+                "track": {
+                    "id": YT_ID,
+                    "title": "YouTube Videosu",
+                    "artist": "",
+                    "duration_ms": 0
+                }
+            }),
+            10,
+        )
+        .unwrap();
+
+        // Non-host rejected.
+        assert!(m
+            .apply(
+                "alice",
+                "host",
+                &u,
+                json!({
+                    "op": "describe",
+                    "id": YT_ID,
+                    "title": "Yeni Başlık",
+                    "artist": "Sanatçı",
+                    "duration_ms": 120_000
+                }),
+                20,
+            )
+            .is_err());
+
+        // Unknown id rejected.
+        assert!(m
+            .apply(
+                "host",
+                "host",
+                &u,
+                json!({
+                    "op": "describe",
+                    "id": "yt:nonexistent",
+                    "title": "Başlık",
+                    "artist": "Sanatçı",
+                    "duration_ms": 120_000
+                }),
+                25,
+            )
+            .is_err());
+
+        // Host fills placeholder title, empty artist, 0 duration (sanitized and clamped).
+        m.apply(
+            "host",
+            "host",
+            &u,
+            json!({
+                "op": "describe",
+                "id": YT_ID,
+                "title": "  Gerçek\nBaşlık  ",
+                "artist": "  Gerçek\tSanatçı ",
+                "duration_ms": MAX_TRACK_DURATION_MS + 999
+            }),
+            30,
+        )
+        .unwrap();
+        let t = m.library.iter().find(|t| t.id == YT_ID).unwrap();
+        assert_eq!(t.title, "Gerçek Başlık");
+        assert_eq!(t.artist, "Gerçek Sanatçı");
+        assert_eq!(t.duration_ms, MAX_TRACK_DURATION_MS);
+
+        // Does not overwrite existing non-placeholder title, artist, or duration.
+        m.apply(
+            "host",
+            "host",
+            &u,
+            json!({
+                "op": "describe",
+                "id": YT_ID,
+                "title": "Üzerine Yazma",
+                "artist": "Başka Sanatçı",
+                "duration_ms": 5_000
+            }),
+            40,
+        )
+        .unwrap();
+        let t = m.library.iter().find(|t| t.id == YT_ID).unwrap();
+        assert_eq!(t.title, "Gerçek Başlık");
+        assert_eq!(t.artist, "Gerçek Sanatçı");
+        assert_eq!(t.duration_ms, MAX_TRACK_DURATION_MS);
+
+        // Non-yt track is a no-op returning Ok.
+        m.apply(
+            "host",
+            "host",
+            &u,
+            json!({"op": "add", "mode": "save", "track": track(SHA_A, "YouTube Videosu", 0)}),
+            50,
+        )
+        .unwrap();
+        m.apply(
+            "host",
+            "host",
+            &u,
+            json!({
+                "op": "describe",
+                "id": SHA_A,
+                "title": "Değişmemeli",
+                "artist": "X",
+                "duration_ms": 10_000
+            }),
+            60,
+        )
+        .unwrap();
+        let t = m.library.iter().find(|t| t.id == SHA_A).unwrap();
+        assert_eq!(t.title, "YouTube Videosu");
+        assert_eq!(t.duration_ms, 0);
     }
 }
