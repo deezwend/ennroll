@@ -114,7 +114,9 @@ test('renderReleaseNotesHtml renders fenced code blocks without parsing inner ma
 test('renderReleaseNotesHtml escapes raw HTML and blocks unsafe links', () => {
   const md = [
     '<script>alert("xss")</script>',
-    '[Güvenli](https://example.com/a?x=1&y=2)',
+    '[Güvenli](https://example.com/a_b_c?x=1&y=2)',
+    "[Tırnaklı](https://example.com/foo'bar)",
+    '[Parantez](https://example.org/a_(b))',
     '[Zararlı](javascript:alert(1))',
     '[Mail](mailto:test@example.com)',
   ].join('\n');
@@ -124,7 +126,15 @@ test('renderReleaseNotesHtml escapes raw HTML and blocks unsafe links', () => {
   assert.match(html, /&lt;script&gt;alert\(&quot;xss&quot;\)&lt;\/script&gt;/);
   assert.match(
     html,
-    /<a href="https:\/\/example\.com\/a\?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">Güvenli<\/a>/
+    /<a href="https:\/\/example\.com\/a_b_c\?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">Güvenli<\/a>/
+  );
+  assert.match(
+    html,
+    /<a href="https:\/\/example\.com\/foo&#39;bar" target="_blank" rel="noopener noreferrer">Tırnaklı<\/a>/
+  );
+  assert.match(
+    html,
+    /<a href="https:\/\/example\.org\/a_\(b\)" target="_blank" rel="noopener noreferrer">Parantez<\/a>/
   );
   assert.doesNotMatch(html, /javascript:/);
   assert.match(html, /Zararlı/);

@@ -171,11 +171,22 @@ export class WheelRenderer {
     }, 55);
   }
 
-  spinTo(spinEvent, onDone) {
+  stop() {
     if (this.animFrame) {
       cancelAnimationFrame(this.animFrame);
       this.animFrame = null;
     }
+    if (this.tickTimer) {
+      clearTimeout(this.tickTimer);
+      this.tickTimer = null;
+    }
+    if (this.pointerEl) {
+      this.pointerEl.classList.remove('tick');
+    }
+  }
+
+  spinTo(spinEvent, onDone) {
+    this.stop();
 
     const slices = sliceAngles(
       spinEvent.slices?.map((s) => s.weight) ?? Array(spinEvent.total_options).fill(1),
@@ -197,8 +208,8 @@ export class WheelRenderer {
     let lastSlice = this.getSliceIndexAtTop(this.angle, slices);
 
     const frame = (now) => {
-      const elapsed = now - startTime;
-      const t = Math.min(1, elapsed / duration);
+      const elapsed = Math.max(0, now - startTime);
+      const t = Math.max(0, Math.min(1, elapsed / duration));
       const eased = easeOutQuint(t);
       this.angle = startAngle + totalRotation * eased;
       this.draw();
@@ -221,7 +232,21 @@ export class WheelRenderer {
   }
 }
 
+let activeConfettiFrame = null;
+
+export function stopConfetti(canvas) {
+  if (activeConfettiFrame) {
+    cancelAnimationFrame(activeConfettiFrame);
+    activeConfettiFrame = null;
+  }
+  const ctx = canvas?.getContext?.('2d');
+  if (ctx && canvas) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
+}
+
 export function launchConfetti(canvas) {
+  stopConfetti(canvas);
   const ctx = canvas.getContext('2d');
   const dpr = window.devicePixelRatio || 1;
   const w = window.innerWidth;
@@ -247,11 +272,10 @@ export function launchConfetti(canvas) {
     });
   }
 
-  let frameId = null;
   const start = performance.now();
 
   const step = (now) => {
-    const elapsed = now - start;
+    const elapsed = Math.max(0, now - start);
     ctx.clearRect(0, 0, w, h);
     let alive = 0;
     for (const p of pieces) {
@@ -273,12 +297,12 @@ export function launchConfetti(canvas) {
       }
     }
     if (alive > 0 && elapsed < 2300) {
-      frameId = requestAnimationFrame(step);
+      activeConfettiFrame = requestAnimationFrame(step);
     } else {
       ctx.clearRect(0, 0, w, h);
-      if (frameId) cancelAnimationFrame(frameId);
+      activeConfettiFrame = null;
     }
   };
 
-  frameId = requestAnimationFrame(step);
+  activeConfettiFrame = requestAnimationFrame(step);
 }

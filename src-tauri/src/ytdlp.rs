@@ -61,6 +61,33 @@ pub async fn youtube_info(id: String) -> Result<Value, String> {
     }))
 }
 
+struct ActiveGuard {
+    video: String,
+    lock: Option<Arc<Mutex<()>>>,
+}
+
+impl ActiveGuard {
+    fn acquire(video: &str) -> Result<Self, String> {
+        let lock = lock_for(video)?;
+        Ok(Self {
+            video: video.to_string(),
+            lock: Some(lock),
+        })
+    }
+
+    fn lock(&self) -> Arc<Mutex<()>> {
+        self.lock.as_ref().expect("active guard holds lock").clone()
+    }
+}
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        if let Some(lock) = self.lock.take() {
+            release_lock(&self.video, lock);
+        }
+    }
+}
+
 /// Cached audio of a video; downloads it once when it is missing.
 pub async fn audio(app: &AppHandle, track: &str, host: bool) -> Result<Vec<u8>, String> {
     let video = video_id(track)
@@ -69,9 +96,10 @@ pub async fn audio(app: &AppHandle, track: &str, host: bool) -> Result<Vec<u8>, 
     if let Some(data) = cached(&video).await {
         return Ok(data);
     }
-    let lock = lock_for(&video)?;
+    let guard = ActiveGuard::acquire(&video)?;
+    let mutex = guard.lock();
     let result = {
-        let _single = lock.lock().await;
+        let _single = mutex.lock().await;
         match cached(&video).await {
             Some(data) => Ok(data),
             None => fetch(app, track, &video, host, false)
@@ -79,7 +107,8 @@ pub async fn audio(app: &AppHandle, track: &str, host: bool) -> Result<Vec<u8>, 
                 .and_then(|opt| opt.ok_or_else(|| Failure::TooLarge.message().to_string())),
         }
     };
-    release_lock(&video, lock);
+    drop(mutex);
+    drop(guard);
     progress(app, track, "done", 0);
     result
 }
@@ -98,9 +127,10 @@ pub async fn prepare(
     if is_cached(&video).await {
         return Ok(true);
     }
-    let lock = lock_for(&video)?;
+    let guard = ActiveGuard::acquire(&video)?;
+    let mutex = guard.lock();
     let result = {
-        let _single = lock.lock().await;
+        let _single = mutex.lock().await;
         if is_cached(&video).await {
             Ok(true)
         } else {
@@ -109,7 +139,8 @@ pub async fn prepare(
                 .map(|opt| opt.is_some())
         }
     };
-    release_lock(&video, lock);
+    drop(mutex);
+    drop(guard);
     progress(app, track, "done", 0);
     result
 }
@@ -199,7 +230,18 @@ fn match_filter(early: bool) -> &'static str {
     }
 }
 
-fn missing_output_failure(early: bool) -> Failure {
+fn missing_output_failure(early: bool, output: &str) -> Failure {
+    let lower = output.to_lowercase();
+    if lower.contains("live event will begin")
+        || lower.contains("premieres in")
+        || lower.contains("is live")
+        || (lower.contains("is_live") && (!early || !lower.contains("duration")))
+    {
+        return Failure::Live;
+    }
+    if lower.contains("max-filesize") {
+        return Failure::TooLarge;
+    }
     if early {
         Failure::Skipped
     } else {
@@ -367,20 +409,27 @@ async fn run_in(
     let report = async {
         let mut lines = BufReader::new(stdout).lines();
         let mut last = None;
+        let mut notes = String::new();
         while let Ok(Some(line)) = lines.next_line().await {
             let percent = parse_progress(&line);
-            if percent.is_some() && percent != last {
-                last = percent;
-                progress(app, track, "download", percent.unwrap_or(0));
+            if percent.is_some() {
+                if percent != last {
+                    last = percent;
+                    progress(app, track, "download", percent.unwrap_or(0));
+                }
+            } else if notes.len() < 4096 {
+                notes.push_str(&line);
+                notes.push('\n');
             }
         }
+        notes
     };
     let errors = async {
         let mut bytes = Vec::new();
         let _ = stderr.read_to_end(&mut bytes).await;
         String::from_utf8_lossy(&bytes).into_owned()
     };
-    let (_, errors, status) = tokio::time::timeout(DOWNLOAD_TIMEOUT, async {
+    let (stdout_notes, errors, status) = tokio::time::timeout(DOWNLOAD_TIMEOUT, async {
         tokio::join!(report, errors, child.wait())
     })
     .await
@@ -395,7 +444,8 @@ async fn run_in(
         }
     }
     // Filters end with success and no file.
-    Err(missing_output_failure(early))
+    let combined = format!("{stdout_notes}\n{errors}");
+    Err(missing_output_failure(early, &combined))
 }
 
 struct Tools {
@@ -421,18 +471,34 @@ fn age(path: &Path) -> Duration {
         .unwrap_or(Duration::MAX)
 }
 
-/// Newest installed yt-dlp. Versions are dates such as 2026.12.12, so names sort by age.
+fn parse_version_parts(path_or_ver: &str) -> Option<Vec<u64>> {
+    let raw = path_or_ver
+        .strip_prefix("yt-dlp-")
+        .and_then(|s| s.strip_suffix(".exe"))
+        .unwrap_or(path_or_ver);
+    if !valid_version(raw) {
+        return None;
+    }
+    raw.split('.').map(|part| part.parse::<u64>().ok()).collect()
+}
+
+fn path_version(path: &Path) -> Option<Vec<u64>> {
+    let name = path.file_name()?.to_str()?;
+    if !name.starts_with("yt-dlp-") || !name.ends_with(".exe") {
+        return None;
+    }
+    parse_version_parts(name)
+}
+
+/// Newest installed yt-dlp, compared numerically so 4-part hotfix releases sort above 3-part ones.
 fn installed(dir: &Path) -> Option<PathBuf> {
     std::fs::read_dir(dir)
         .ok()?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("yt-dlp-") && n.ends_with(".exe"))
-        })
-        .max()
+        .filter_map(|p| path_version(&p).map(|v| (v, p)))
+        .max_by(|(a, _), (b, _)| a.cmp(b))
+        .map(|(_, p)| p)
 }
 
 /// Removes downloads that a crash or a forced exit left behind.
@@ -519,8 +585,11 @@ async fn update_ytdlp(
         .ok_or("unexpected release address")?
         .to_string();
     let target = dir.join(format!("yt-dlp-{version}.exe"));
-    if current.is_some_and(|c| c >= target.as_path()) {
-        return Ok(());
+    let target_ver = parse_version_parts(&version);
+    if let (Some(cur_ver), Some(tgt_ver)) = (current.and_then(path_version), target_ver.as_ref()) {
+        if &cur_ver >= tgt_ver {
+            return Ok(());
+        }
     }
     let base = format!("{RELEASES}/download/{version}");
     let sums = client
@@ -544,9 +613,10 @@ async fn update_ytdlp(
         &part,
     )
     .await?;
-    tokio::fs::rename(&part, &target)
-        .await
-        .map_err(|e| e.to_string())?;
+    if let Err(e) = tokio::fs::rename(&part, &target).await {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(e.to_string());
+    }
     if let Some(old) = current {
         // Fails harmlessly while another download still runs the old copy.
         let _ = tokio::fs::remove_file(old).await;
@@ -563,35 +633,39 @@ async fn install_deno(
     let zip = dir.join("deno.part");
     download_tool(app, track, &http()?, DENO_URL, DENO_SHA256, &zip).await?;
     let out = dir.join("deno-unpack");
-    tokio::fs::create_dir_all(&out)
-        .await
-        .map_err(|e| e.to_string())?;
-    // Windows ships bsdtar, which reads zip archives.
-    let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is not set")?;
-    let mut command = Command::new(PathBuf::from(root).join("System32").join("tar.exe"));
-    command
-        .arg("-xf")
-        .arg(&zip)
-        .arg("-C")
-        .arg(&out)
-        .arg("deno.exe")
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
-    let done = tokio::time::timeout(Duration::from_secs(90), command.output())
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
-    if !done.status.success() {
-        return Err(String::from_utf8_lossy(&done.stderr).into_owned());
+    let extract = async {
+        tokio::fs::create_dir_all(&out)
+            .await
+            .map_err(|e| e.to_string())?;
+        // Windows ships bsdtar, which reads zip archives.
+        let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is not set")?;
+        let mut command = Command::new(PathBuf::from(root).join("System32").join("tar.exe"));
+        command
+            .arg("-xf")
+            .arg(&zip)
+            .arg("-C")
+            .arg(&out)
+            .arg("deno.exe")
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
+        let done = tokio::time::timeout(Duration::from_secs(90), command.output())
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        if !done.status.success() {
+            return Err(String::from_utf8_lossy(&done.stderr).into_owned());
+        }
+        tokio::fs::rename(out.join("deno.exe"), target)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
-    tokio::fs::rename(out.join("deno.exe"), target)
-        .await
-        .map_err(|e| e.to_string())?;
-    let _ = tokio::fs::remove_dir(&out).await;
+    .await;
+    let _ = tokio::fs::remove_dir_all(&out).await;
     let _ = tokio::fs::remove_file(&zip).await;
-    Ok(())
+    extract
 }
 
 /// Streams a tool to disk and keeps it only if its SHA-256 matches.
@@ -605,43 +679,49 @@ async fn download_tool(
 ) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     progress(app, track, "setup", 0);
-    let mut response = client
-        .get(url)
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(|e| e.to_string())?;
-    let total = response.content_length().unwrap_or(0);
-    let mut file = tokio::fs::File::create(target)
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut digest = Sha256::new();
-    let (mut size, mut last) = (0u64, 0);
-    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
-        size += chunk.len() as u64;
-        if size > MAX_TOOL_BYTES {
-            return Err("tool is too large".into());
+    let download = async {
+        let mut response = client
+            .get(url)
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| e.to_string())?;
+        let total = response.content_length().unwrap_or(0);
+        let mut file = tokio::fs::File::create(target)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut digest = Sha256::new();
+        let (mut size, mut last) = (0u64, 0);
+        while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+            size += chunk.len() as u64;
+            if size > MAX_TOOL_BYTES {
+                return Err("tool is too large".into());
+            }
+            digest.update(&chunk);
+            file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+            let percent = (size * 100).checked_div(total).unwrap_or(0);
+            if percent != last {
+                last = percent;
+                progress(app, track, "setup", percent);
+            }
         }
-        digest.update(&chunk);
-        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
-        let percent = (size * 100).checked_div(total).unwrap_or(0);
-        if percent != last {
-            last = percent;
-            progress(app, track, "setup", percent);
+        file.sync_all().await.map_err(|e| e.to_string())?;
+        drop(file);
+        let actual: String = digest
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if actual != hash {
+            return Err("checksum mismatch".into());
         }
+        Ok(())
     }
-    file.sync_all().await.map_err(|e| e.to_string())?;
-    drop(file);
-    let actual: String = digest
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    if actual != hash {
+    .await;
+    if download.is_err() {
         let _ = tokio::fs::remove_file(target).await;
-        return Err("checksum mismatch".into());
     }
-    Ok(())
+    download
 }
 
 /// yt-dlp.exe unpacks itself into a second process. A job object makes sure both
@@ -740,8 +820,41 @@ mod tests {
     fn uses_duration_filter_only_for_early_prepare() {
         assert_eq!(match_filter(false), "!is_live");
         assert_eq!(match_filter(true), "!is_live & duration<=900");
-        assert_eq!(missing_output_failure(false), Failure::TooLarge);
-        assert_eq!(missing_output_failure(true), Failure::Skipped);
+        assert_eq!(missing_output_failure(false, ""), Failure::TooLarge);
+        assert_eq!(missing_output_failure(true, ""), Failure::Skipped);
+        assert_eq!(
+            missing_output_failure(false, "[info] x: does not pass filter (!is_live), skipping"),
+            Failure::Live
+        );
+        assert_eq!(
+            missing_output_failure(true, "[info] x: does not pass filter (!is_live), skipping"),
+            Failure::Live
+        );
+    }
+
+    #[test]
+    fn compares_four_part_versions_numerically() {
+        let dir = std::env::temp_dir().join(format!("ennroll-ytdlp-ver-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("yt-dlp-2026.12.12.exe");
+        let hotfix = dir.join("yt-dlp-2026.12.12.1.exe");
+        std::fs::write(&old, b"").unwrap();
+        std::fs::write(&hotfix, b"").unwrap();
+        assert_eq!(installed(&dir), Some(hotfix.clone()));
+        assert!(parse_version_parts("2026.12.12.1") > parse_version_parts("2026.12.12"));
+        assert!(parse_version_parts("2026.12.13") > parse_version_parts("2026.12.12.999"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn active_guard_removes_entry_on_drop() {
+        let key = format!("test-{}", uuid::Uuid::new_v4());
+        let guard = ActiveGuard::acquire(&key).unwrap();
+        let mutex = guard.lock();
+        assert!(ACTIVE.get().unwrap().lock().unwrap().contains_key(&key));
+        drop(mutex);
+        drop(guard);
+        assert!(!ACTIVE.get().unwrap().lock().unwrap().contains_key(&key));
     }
 
     #[test]

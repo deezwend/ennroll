@@ -66,6 +66,7 @@ function sanitizeUrl(rawUrl) {
 
 function formatInlineMarkdown(rawText) {
   const codeTokens = [];
+  const linkTokens = [];
   let text = escapeHtml(rawText);
 
   // Protect inline code spans before applying emphasis/link rules.
@@ -75,20 +76,35 @@ function formatInlineMarkdown(rawText) {
     return token;
   });
 
-  // Links: [label](url)
-  text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label, url) => {
-    const safeUrl = sanitizeUrl(url.replaceAll('&amp;', '&'));
+  // Links: [label](url) — allow one level of balanced parentheses in URLs and protect anchors from emphasis regexes.
+  text = text.replace(/\[([^\]]+)\]\(((?:[^()\s]+|\([^()\s]*\))+)\)/g, (_match, label, url) => {
+    const entityMap = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" };
+    const unescapedUrl = url.replace(/&(amp|lt|gt|quot|#39);/g, (_m, name) => entityMap[name] ?? _m);
+    const safeUrl = sanitizeUrl(unescapedUrl);
     if (!safeUrl) return label;
-    return `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    const token = `\u0000LINK${linkTokens.length}\u0000`;
+    linkTokens.push({ label, href: escapeHtml(safeUrl) });
+    return token;
   });
 
   // Bold + italic, bold, italic, strikethrough.
-  text = text.replace(/\*\*\*([^*\n]+)\*\*\*/g, '<strong><em>$1</em></strong>');
-  text = text.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
-  text = text.replace(/(^|[^\w])__([^_\n]+)__(?=[^\w]|$)/g, '$1<strong>$2</strong>');
-  text = text.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
-  text = text.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '<em>$1</em>');
-  text = text.replace(/(^|[^\w])_([^_\n]+)_(?=[^\w]|$)/g, '$1<em>$2</em>');
+  const applyEmphasis = (str) =>
+    str
+      .replace(/\*\*\*([^*\n]+)\*\*\*/g, '<strong><em>$1</em></strong>')
+      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[^\w])__([^_\n]+)__(?=[^\w]|$)/g, '$1<strong>$2</strong>')
+      .replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
+      .replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '<em>$1</em>')
+      .replace(/(^|[^\w])_([^_\n]+)_(?=[^\w]|$)/g, '$1<em>$2</em>');
+
+  text = applyEmphasis(text);
+
+  // Restore link tokens with emphasis applied only to label text.
+  text = text.replace(/\u0000LINK(\d+)\u0000/g, (_match, idx) => {
+    const entry = linkTokens[Number(idx)];
+    if (!entry) return '';
+    return `<a href="${entry.href}" target="_blank" rel="noopener noreferrer">${applyEmphasis(entry.label)}</a>`;
+  });
 
   // Restore inline code tokens.
   text = text.replace(/\u0000CODE(\d+)\u0000/g, (_match, idx) => codeTokens[Number(idx)] ?? '');

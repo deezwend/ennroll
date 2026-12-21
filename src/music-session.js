@@ -112,12 +112,13 @@ export function musicSession(toast) {
     const current = epoch;
     try {
       if (!room?.music) throw new Error('Müzik için oda sahibinin uygulamayı güncellemesi gerekiyor.');
-      if (action.op === 'ended' && joined()?.members[0] !== me) return;
+      if (action.op === 'ended' && room?.host_id !== me && joined()?.members[0] !== me) return;
       if (action.op === 'add') {
         const id = action.track.id;
         if (isAudio(id)) await invoke('share_audio', { id, room: room.room_id, restore: false });
         action = { ...action, track: { ...action.track, added_by: me } };
       }
+      if (current !== epoch || !room?.music) throw new Error('Oda değişti.');
       // Download before starting on old hosts without coordinated waiting.
       const target = action.channel ? room.music.channels.find(c => c.id === action.channel) : null;
       const video = action.op === 'enqueue' ? action.id : action.op === 'add' ? action.track.id : '';
@@ -171,7 +172,7 @@ export function musicSession(toast) {
       if (card) card.style.backgroundImage = 'linear-gradient(115deg, color-mix(in srgb, ' + info.color + ' 24%, transparent), transparent)';
     } catch { element.dataset.art = ''; }
   };
-  const ui = setupMusic({ send, library, player, toast, artwork });
+  const ui = setupMusic({ send, library, player, toast, artwork, now: () => Date.now() + offset });
   listen('youtube_progress', ({ payload: { id, phase, percent } }) => {
     const text = PHASES[phase] ? PHASES[phase] + (percent ? ' %' + percent : '') : '';
     ui.progress(id, text);
@@ -192,7 +193,16 @@ export function musicSession(toast) {
   draw.onclick = () => spin();
   panel.prepend(draw);
 
+  let activeDraw = null;
+  function clearActiveDraw() {
+    if (!activeDraw) return;
+    activeDraw.wheel.stop();
+    activeDraw.overlay.remove();
+    activeDraw = null;
+  }
+
   function spin(tracks) {
+    if (activeDraw) return;
     const channel = joined();
     if (!channel || !available()) return toast('Çark için bir kanala katıl ve oynatma yetkisi al.', true);
     const choices = tracks ? tracks.filter(t => !t.id.startsWith('sp:'))
@@ -209,8 +219,9 @@ export function musicSession(toast) {
     const index = Math.floor(Math.random() * choices.length);
     const winner = choices[index];
     const current = epoch;
+    activeDraw = { overlay, wheel };
     wheel.spinTo({ total_options: choices.length, target_index: index, stop_offset: 0.5, extra_turns: 5, duration_ms: 3200 }, () => {
-      overlay.remove();
+      clearActiveDraw();
       if (current !== epoch || channel.id !== joined()?.id) return;
       const action = tracks
         ? room.music.library.some(t => t.id === winner.id) ? { op: 'enqueue', id: winner.id, mode: 'play' }
@@ -242,6 +253,7 @@ export function musicSession(toast) {
 
   function reset() {
     epoch++;
+    clearActiveDraw();
     offset = 0;
     room = me = reconnectChannel = null;
     preparer.reset();

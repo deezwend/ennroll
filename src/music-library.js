@@ -378,6 +378,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup, 
   let root = null;
   let room = null;
   let me = '';
+  let epoch = 0;
   let search = '';
   let addOpen = false;
   let busy = false;
@@ -484,19 +485,23 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup, 
 
   async function dispatch(payload, { onSuccess } = {}) {
     if (typeof send !== 'function') return false;
+    const currentEpoch = epoch;
     const channel = joinedChannelId();
     busy = true;
     render();
     try {
       await send({ ...payload, channel });
+      if (currentEpoch !== epoch) return false;
       if (typeof onSuccess === 'function') onSuccess();
       return true;
     } catch {
       // send() already rejects with its own toast
       return false;
     } finally {
-      busy = false;
-      render();
+      if (currentEpoch === epoch) {
+        busy = false;
+        render();
+      }
     }
   }
 
@@ -558,6 +563,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup, 
   function requestLookup(id) {
     if (!id || typeof lookup !== 'function') return;
     if (lookupCache.has(id) || lookupPending.has(id)) return;
+    const currentEpoch = epoch;
     lookupPending.add(id);
     let pending;
     try {
@@ -568,10 +574,11 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup, 
     pending
       .then((info) => {
         lookupPending.delete(id);
+        if (currentEpoch !== epoch) return;
         const title = clampText(info?.title || '', MAX_TITLE_LEN);
         const artist = clampText(info?.artist || '', MAX_ARTIST_LEN);
         const entry = title || artist ? { title, artist } : null;
-        lookupCache.set(id, entry);
+        if (entry) lookupCache.set(id, entry);
         if (addOpen && addDraft.parsed?.kind === 'youtube' && addDraft.parsed.id === id) {
           addDraft.lookedUp = entry;
           if (typeof drawerUpdatePreview === 'function') drawerUpdatePreview();
@@ -580,7 +587,6 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup, 
       })
       .catch(() => {
         lookupPending.delete(id);
-        lookupCache.set(id, null);
       });
   }
 
@@ -676,6 +682,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup, 
       sourceParsed.kind === 'audio' || (sourceParsed.kind === 'youtube' && mode !== 'save');
     let finalTrack = null;
 
+    const currentEpoch = epoch;
     if (needsImport) {
       const reuseImported =
         addDraft.imported && (!sourceParsed.id || addDraft.imported.id === sourceParsed.id);
@@ -709,6 +716,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup, 
               ? sourceParsed.id
               : addDraft.pendingFile || sourceParsed.url;
           const imported = await importAudio(target);
+          if (currentEpoch !== epoch) return;
           addDraft.imported = imported;
           const chosenTitle = clampText(
             addDraft.heading || addDraft.lookedUp?.title || imported?.title || sourceParsed.suggestedTitle,
@@ -726,6 +734,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup, 
           });
           if (!finalTrack) throw new Error('Geçersiz ses kimliği');
         } catch (err) {
+          if (currentEpoch !== epoch) return;
           busy = false;
           importingId = '';
           progressText = '';
@@ -762,6 +771,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup, 
       });
     }
 
+    if (currentEpoch !== epoch) return;
     if (!finalTrack) {
       notify('Parça bilgileri hazırlanamadı.', true);
       render();
@@ -772,6 +782,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup, 
       { op: 'add', track: finalTrack, mode },
       {
         onSuccess: () => {
+          if (currentEpoch !== epoch) return;
           ensurePersonal(finalTrack);
           resetAddDraft();
           clearDraftFileInput();
@@ -783,6 +794,7 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup, 
         },
       },
     );
+    if (currentEpoch !== epoch) return;
     if (!ok) render();
   }
 
@@ -906,9 +918,19 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup, 
     panel.append(actionRow);
 
     function updatePreview() {
+      const hasChannelNow = Boolean(joinedChannelId());
       const bookmark = addDraft.parsed?.kind === 'spotify';
       playBtn.hidden = queueBtn.hidden = bookmark;
-      saveBtn.textContent = bookmark ? 'Yer imini kaydet' : 'Odaya kaydet';
+      saveBtn.textContent = busy
+        ? 'Ekleniyor…'
+        : bookmark
+          ? 'Yer imini kaydet'
+          : 'Odaya kaydet';
+      saveBtn.disabled = busy;
+      queueBtn.disabled = busy || !hasChannelNow;
+      playBtn.disabled = busy || !hasChannelNow || !mayPlay();
+      queueBtn.dataset.tip = hasChannelNow ? 'Seçili kanala sıraya ekle' : 'Önce bir müzik kanalına katıl';
+      playBtn.dataset.tip = hasChannelNow ? 'Hemen çalmaya başla' : 'Önce bir müzik kanalına katıl';
       previewBox.replaceChildren();
       if (addDraft.error) {
         errorBox.textContent = addDraft.error;
@@ -1200,11 +1222,31 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup, 
       ? `${wheelTracks.length} parçayı çarka gönder`
       : 'Çarka gönderilecek parça yok';
 
-    // Add drawer
-    renderAddDrawer();
+    // Avoid tearing down active text inputs/textareas mid-typing, while allowing buttons (Düzenle, Temizle) to re-render normally.
+    const isTextInputFocused = (containerEl) => {
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      if (!active || typeof containerEl?.contains !== 'function' || !containerEl.contains(active)) {
+        return false;
+      }
+      if (typeof active.matches === 'function') {
+        return active.matches('input, textarea');
+      }
+      const tag = String(active.tagName || '').toLowerCase();
+      return tag === 'input' || tag === 'textarea';
+    };
 
-    // Body
+    const drawerFocused = addOpen && isTextInputFocused(refs.addPanel);
+    if (!drawerFocused) {
+      renderAddDrawer();
+    } else {
+      if (typeof drawerUpdatePreview === 'function') drawerUpdatePreview();
+      syncProgressEl();
+    }
+
+    // Body — avoid tearing down inline track edit inputs mid-typing
     const body = refs.body;
+    const bodyEditingFocused = Boolean(editingTrackId) && isTextInputFocused(body);
+    if (bodyEditingFocused) return;
     body.replaceChildren();
 
     const items = filterTracks(roomLibrary(), search);
@@ -1299,21 +1341,33 @@ export function createLibrary({ send, toast, importAudio, cache, wheel, lookup, 
 
   let listening = '';
   function update(nextRoom, nextMe) {
+    const roomChanged = Boolean(room && nextRoom && room.room_id !== nextRoom.room_id);
+    if (roomChanged) {
+      epoch++;
+      busy = false;
+      importingId = '';
+      progressText = '';
+      editingTrackId = '';
+      resetAddDraft();
+      clearDraftFileInput();
+      preparedDraftIds.clear();
+    }
     room = nextRoom || null;
     if (typeof nextMe === 'string') me = nextMe;
-    const channel = room?.music.channels.find(ch => ch.members.includes(me));
+    const channel = room?.music?.channels?.find(ch => ch.members.includes(me));
     const id = channel?.queue[channel.index];
     const key = id ? channel.id + '/' + id : '';
     if (!key) listening = '';
     else if (channel.playing && key !== listening) {
       listening = key;
-      const track = room.music.library.find(t => t.id === id);
+      const track = room?.music?.library?.find(t => t.id === id);
       if (track) ensurePersonal(track, { touchPlay: true });
     }
     render();
   }
 
   function reset() {
+    epoch++;
     listening = '';
     room = null;
     me = '';

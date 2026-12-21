@@ -168,21 +168,34 @@ struct Hub {
 
 impl Hub {
     async fn act(&self, actor: &str, ip: Option<&str>, msg: ClientMsg) -> Result<(), String> {
+        if let ClientMsg::Music { action } = &msg {
+            if action["op"] == "add" {
+                if let Some(id) = action["track"]["id"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|id| media::valid_id(id))
+                    .map(str::to_owned)
+                {
+                    let room_id = self.room_id.clone();
+                    if actor == self.host_id {
+                        tokio::task::spawn_blocking(move || media::share(&room_id, &id))
+                            .await
+                            .map_err(|e| e.to_string())??;
+                    } else {
+                        let is_shared = tokio::task::spawn_blocking(move || media::shared(&room_id, &id))
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        if !is_shared {
+                            return Err("Parça henüz odaya yüklenmedi.".into());
+                        }
+                    }
+                }
+            }
+        }
         let peers = self.peers.lock().await;
         let mut room = self.room.lock().await;
         if room.closed {
             return Ok(());
-        }
-        if let ClientMsg::Music { action } = &msg {
-            if action["op"] == "add" {
-                if let Some(id) = action["track"]["id"].as_str().map(str::trim).filter(|id| media::valid_id(id)) {
-                    if actor == self.host_id {
-                        media::share(&self.room_id,id)?;
-                    } else if !media::shared(&self.room_id,id) {
-                        return Err("Parça henüz odaya yüklenmedi.".into());
-                    }
-                }
-            }
         }
         let out = room.apply(actor, ip, msg, now_ms())?;
         self.publish(&peers, &room, out);
@@ -201,7 +214,12 @@ impl Hub {
     }
 
     fn persist(&self, room: &Room) {
-        persist_host_state(&self.room_id, &self.host_id, &room.state, &room.vault);
+        if let Some(mut persisted) =
+            storage::host_session_from_room_state(&self.room_id, &self.host_id, &room.state)
+        {
+            persisted.vault = room.vault.clone();
+            spawn_persist_host_session(persisted);
+        }
     }
 
     // Each member's hidden data goes only to that member.
@@ -288,8 +306,12 @@ pub enum ActiveSession {
     Client(ClientRuntime),
 }
 
+type ProbeTarget = Arc<Mutex<Option<(String, Arc<Mutex<Room>>)>>>;
+
 pub struct AppNetState {
     pub session: Mutex<ActiveSession>,
+    session_op: Mutex<()>,
+    probe_target: ProbeTarget,
     pub discovered: Arc<Mutex<HashMap<String, DiscoveredRoom>>>,
     discovery_started: Mutex<bool>,
     client_keys: Mutex<HashMap<String, String>>,
@@ -299,6 +321,8 @@ impl AppNetState {
     pub fn new() -> Self {
         Self {
             session: Mutex::new(ActiveSession::None),
+            session_op: Mutex::new(()),
+            probe_target: Arc::new(Mutex::new(None)),
             discovered: Arc::new(Mutex::new(HashMap::new())),
             discovery_started: Mutex::new(false),
             client_keys: Mutex::new(HashMap::new()),
@@ -310,15 +334,16 @@ impl AppNetState {
         if *started {
             return;
         }
+        let sock = match bind_reusable_udp(DISCOVERY_PORT) {
+            Ok(s) => s,
+            Err(_) => return,
+        };
         *started = true;
         drop(started);
 
         let discovered = self.discovered.clone();
+        let probe_target = self.probe_target.clone();
         tokio::spawn(async move {
-            let sock = match bind_reusable_udp(DISCOVERY_PORT) {
-                Ok(s) => s,
-                Err(_) => return,
-            };
             let mut buf = [0u8; 2048];
             loop {
                 match sock.recv_from(&mut buf).await {
@@ -350,6 +375,44 @@ impl AppNetState {
                                 let list: Vec<DiscoveredRoom> = map.values().cloned().collect();
                                 drop(map);
                                 let _ = app.emit("rooms_updated", list);
+                                continue;
+                            }
+                        }
+                        if let Ok(probe) = serde_json::from_str::<UdpProbe>(text) {
+                            if probe.kind == "ennroll_discover" {
+                                let target = probe_target.lock().await.clone();
+                                if let Some((probe_room_id, probe_state)) = target {
+                                    let net = detect_network_ips();
+                                    let ip = net
+                                        .radmin_ip
+                                        .or_else(|| net.all_ips.first().map(|i| i.ip.clone()))
+                                        .unwrap_or_default();
+                                    let room = probe_state.lock().await;
+                                    if !room.closed {
+                                        let st = &room.state;
+                                        let host_name = st
+                                            .users
+                                            .iter()
+                                            .find(|u| u.is_host)
+                                            .map(|u| u.name.clone())
+                                            .unwrap_or_else(|| "Host".to_string());
+                                        let beacon = UdpBeacon {
+                                            kind: "ennroll_beacon".to_string(),
+                                            room_id: probe_room_id,
+                                            room_name: st.room_name.clone(),
+                                            host_name,
+                                            ip,
+                                            port: st.port,
+                                            user_count: st.users.len(),
+                                            option_count: st.options.len(),
+                                        };
+                                        drop(room);
+                                        if let Ok(json) = serde_json::to_string(&beacon) {
+                                            let reply_addr = SocketAddr::from((src.ip(), DISCOVERY_PORT));
+                                            let _ = sock.send_to(json.as_bytes(), reply_addr).await;
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -388,6 +451,7 @@ impl AppNetState {
     }
 
     async fn stop_session(&self, explicit_leave: bool) {
+        *self.probe_target.lock().await = None;
         let mut session = self.session.lock().await;
         match std::mem::replace(&mut *session, ActiveSession::None) {
             ActiveSession::Host(host) => {
@@ -413,6 +477,7 @@ impl AppNetState {
     }
 
     pub async fn leave_room(&self) {
+        let _op = self.session_op.lock().await;
         self.stop_session(true).await;
         let _ = storage::clear_session();
     }
@@ -442,6 +507,7 @@ impl AppNetState {
 
         let [name, bio, avatar, banner] =
             sanitize_profile(&user_name, &user_bio, &user_avatar, &user_banner);
+        let user_color = crate::engine::sanitize_color(&user_color);
         let initial_state = RoomState {
             room_id: room_id.clone(),
             room_name: clean_room,
@@ -514,6 +580,7 @@ impl AppNetState {
         initial_state: RoomState,
         vault: Vault,
     ) -> Result<(RoomState, String), String> {
+        let _op = self.session_op.lock().await;
         self.stop_session(false).await;
         self.ensure_discovery_listener(app.clone()).await;
 
@@ -556,7 +623,17 @@ impl AppNetState {
         let accept_hub = hub.clone();
         tasks.push(tokio::spawn(async move {
             let mut connections = tokio::task::JoinSet::new();
-            while let Ok((stream, peer)) = listener.accept().await {
+            loop {
+                let (stream, peer) = match listener.accept().await {
+                    Ok(accepted) => accepted,
+                    Err(_) => {
+                        if accept_hub.room.lock().await.closed {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        continue;
+                    }
+                };
                 let peer_ip = peer.ip().to_string();
                 let hub = accept_hub.clone();
                 while connections.try_join_next().is_some() {}
@@ -572,23 +649,19 @@ impl AppNetState {
                         let _ = tokio::time::timeout(Duration::from_secs(90),transfer::serve(&hub,ws_stream)).await;
                         return;
                     }
-                    let mut conn_rx = hub.tx.subscribe();
+                    let mut conn_rx: Option<broadcast::Receiver<String>> = None;
                     let token = Uuid::new_v4().to_string();
                     let (mailbox, mut inbox) = mpsc::channel(128);
                     let (mut write, mut read) = ws_stream.split();
                     let mut user_id: Option<String> = None;
                     let mut explicit_leave = false;
-
-                    // Send current state immediately
-                    {
-                        let st = hub.room.lock().await.state.clone();
-                        if let Ok(json) = serde_json::to_string(&ServerMsg::State { state: st }) {
-                            let _ = write.send(Message::Text(json.into())).await;
-                        }
-                    }
+                    let join_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
 
                     loop {
                         tokio::select! {
+                            _ = tokio::time::sleep_until(join_deadline), if user_id.is_none() => {
+                                break;
+                            }
                             msg = read.next() => {
                                 match msg {
                                     Some(Ok(Message::Text(text))) => {
@@ -604,6 +677,7 @@ impl AppNetState {
                                                     break;
                                                 }
                                                 user_id = Some(uid.clone());
+                                                conn_rx = Some(hub.tx.subscribe());
                                                 hub.tokens.lock().await.insert(token.clone(),uid.clone());
                                                 let _ = mailbox.try_send(ServerMsg::MediaSession { token:token.clone(), room:hub.room_id.clone() });
                                             }
@@ -641,14 +715,25 @@ impl AppNetState {
                                     }
                                 }
                             }
-                            bcast = conn_rx.recv() => {
+                            bcast = async { conn_rx.as_mut().unwrap().recv().await }, if conn_rx.is_some() => {
                                 match bcast {
                                     Ok(json) => {
                                         if write.send(Message::Text(json.into())).await.is_err() {
                                             break;
                                         }
                                     }
-                                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                                        let st = {
+                                            let room = hub.room.lock().await;
+                                            conn_rx = Some(hub.tx.subscribe());
+                                            room.state.clone()
+                                        };
+                                        if let Ok(json) = serde_json::to_string(&ServerMsg::State { state: st }) {
+                                            if write.send(Message::Text(json.into())).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                    }
                                     Err(_) => break,
                                 }
                             }
@@ -709,57 +794,8 @@ impl AppNetState {
             }
         }));
 
-        // Respond immediately to discovery probes
-        let probe_state = hub.room.clone();
-        let probe_room_id = room_id.clone();
-        tasks.push(tokio::spawn(async move {
-            let sock = match bind_reusable_udp(DISCOVERY_PORT) {
-                Ok(s) => s,
-                Err(_) => return,
-            };
-            let mut buf = [0u8; 512];
-            loop {
-                let Ok((len, src)) = sock.recv_from(&mut buf).await else {
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                    continue;
-                };
-                let Ok(text) = std::str::from_utf8(&buf[..len]) else {
-                    continue;
-                };
-                if let Ok(probe) = serde_json::from_str::<UdpProbe>(text) {
-                    if probe.kind == "ennroll_discover" {
-                        let net = detect_network_ips();
-                        let ip = net
-                            .radmin_ip
-                            .or_else(|| net.all_ips.first().map(|i| i.ip.clone()))
-                            .unwrap_or_default();
-                        let room = probe_state.lock().await;
-                        let st = &room.state;
-                        let host_name = st
-                            .users
-                            .iter()
-                            .find(|u| u.is_host)
-                            .map(|u| u.name.clone())
-                            .unwrap_or_else(|| "Host".to_string());
-                        let beacon = UdpBeacon {
-                            kind: "ennroll_beacon".to_string(),
-                            room_id: probe_room_id.clone(),
-                            room_name: st.room_name.clone(),
-                            host_name,
-                            ip,
-                            port: st.port,
-                            user_count: st.users.len(),
-                            option_count: st.options.len(),
-                        };
-                        drop(room);
-                        if let Ok(json) = serde_json::to_string(&beacon) {
-                            let reply_addr = SocketAddr::from((src.ip(), DISCOVERY_PORT));
-                            let _ = sock.send_to(json.as_bytes(), reply_addr).await;
-                        }
-                    }
-                }
-            }
-        }));
+        // Register active room for the shared discovery listener's probe replies
+        *self.probe_target.lock().await = Some((room_id.clone(), hub.room.clone()));
 
         persist_host_state(&room_id, &host_user_id, &initial_state, &first_vault);
 
@@ -787,6 +823,7 @@ impl AppNetState {
         user_status: crate::models::Presence,
         existing_user_id: Option<String>,
     ) -> Result<String, String> {
+        let _op = self.session_op.lock().await;
         self.stop_session(false).await;
 
         let clean_ip = host_ip.trim();
@@ -839,6 +876,7 @@ impl AppNetState {
             .clone();
         let [name, bio, avatar, banner] =
             sanitize_profile(&user_name, &user_bio, &user_avatar, &user_banner);
+        let user_color = crate::engine::sanitize_color(&user_color);
         let join_msg = ClientMsg::Join {
             user_id: user_id.clone(),
             name,
@@ -996,12 +1034,19 @@ fn emit_server_msg(app: &AppHandle, tx: &broadcast::Sender<String>, msg: ServerM
     }
 }
 
+fn spawn_persist_host_session(persisted: PersistedHostSession) {
+    let gen = storage::next_session_gen();
+    tokio::task::spawn_blocking(move || {
+        let _ = storage::save_session_if_current(&PersistedSession::Host(persisted), gen);
+    });
+}
+
 fn persist_host_state(room_id: &str, host_user_id: &str, state: &RoomState, vault: &Vault) {
     if let Some(mut persisted) =
         storage::host_session_from_room_state(room_id, host_user_id, state)
     {
         persisted.vault = vault.clone();
-        let _ = storage::save_session(&PersistedSession::Host(persisted));
+        spawn_persist_host_session(persisted);
     }
 }
 

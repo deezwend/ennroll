@@ -5,7 +5,24 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use std::sync::OnceLock;
 use tokio::io::AsyncWriteExt;
+
+static LAST_UPDATE_CHECK: OnceLock<std::sync::Mutex<Option<UpdateCheckResult>>> = OnceLock::new();
+
+pub fn record_checked_update(result: &UpdateCheckResult) {
+    if let Ok(mut slot) = LAST_UPDATE_CHECK.get_or_init(|| std::sync::Mutex::new(None)).lock() {
+        *slot = Some(result.clone());
+    }
+}
+
+pub fn get_checked_update() -> Option<UpdateCheckResult> {
+    LAST_UPDATE_CHECK
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+}
 
 pub const DEFAULT_RELEASE_API_URL: &str =
     "https://api.github.com/repos/deezwend/ennroll/releases/latest";
@@ -146,9 +163,71 @@ fn build_http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("HTTP istemcisi oluşturulamadı: {}", e))
 }
 
-fn build_download_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(300))
+pub fn validate_release_download_url(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return Err("Geçersiz güncelleme indirme bağlantısı".to_string());
+    }
+    let rest = trimmed
+        .strip_prefix("https://")
+        .ok_or_else(|| "Güncelleme indirme bağlantısı HTTPS olmalıdır".to_string())?;
+    let (authority, path_and_more) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => return Err("Geçersiz güncelleme indirme yolu".to_string()),
+    };
+    if authority.contains('@') || authority.is_empty() {
+        return Err("Geçersiz güncelleme sunucu adresi".to_string());
+    }
+    let host = match authority.split_once(':') {
+        Some((h, "443")) => h,
+        Some(_) => return Err("Güncelleme bağlantısı yalnızca standart HTTPS portunu kullanabilir".to_string()),
+        None => authority,
+    };
+    let host_lower = host.to_ascii_lowercase();
+    let path = path_and_more.split(['?', '#']).next().unwrap_or("");
+    let allowed = host_lower == "github.com"
+        && path.starts_with("/deezwend/ennroll/releases/download/")
+        && !path.contains("..");
+    if !allowed {
+        return Err("Güncelleme bağlantısı resmi GitHub sürüm adresinden gelmiyor".to_string());
+    }
+    Ok(())
+}
+
+pub fn is_supported_installer_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.ends_with(".exe") || lower.ends_with(".msi")
+}
+
+fn build_download_client(strict_https: bool) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(300));
+    if strict_https {
+        builder = builder.redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                return attempt.error("Çok fazla yönlendirme");
+            }
+            let url = attempt.url();
+            if url.scheme() != "https" {
+                return attempt.error("Güvenli olmayan yönlendirme engellendi");
+            }
+            let Some(host) = url.host_str().map(|h| h.to_ascii_lowercase()) else {
+                return attempt.error("Geçersiz yönlendirme adresi");
+            };
+            let allowed = if host == "github.com" {
+                url.path().starts_with("/deezwend/ennroll/releases/")
+            } else {
+                host == "objects.githubusercontent.com"
+                    || host == "release-assets.githubusercontent.com"
+            };
+            if !allowed {
+                return attempt.error("İzin verilmeyen yönlendirme sunucusu");
+            }
+            attempt.follow()
+        }));
+    }
+    builder
         .build()
         .map_err(|e| format!("İndirme istemcisi oluşturulamadı: {}", e))
 }
@@ -251,6 +330,7 @@ pub async fn download_update_to_dir<F>(
 where
     F: FnMut(UpdateProgress),
 {
+    let strict_https = download_url.trim().starts_with("https://");
     let normalized_expected = match expected_sha256 {
         Some(raw) => Some(
             normalize_sha256_digest(raw)
@@ -259,7 +339,7 @@ where
         None => None,
     };
 
-    let client = build_download_client()?;
+    let client = build_download_client(strict_https)?;
     let resp = client
         .get(download_url)
         .header(USER_AGENT, format!("Ennroll/{}", current_app_version()))
@@ -279,7 +359,7 @@ where
         .map_err(|e| format!("Geçici klasör oluşturulamadı: {}", e))?;
 
     let safe_name = sanitize_filename(asset_name);
-    let file_path: PathBuf = dest_dir.join(format!("ennroll-update-{}", safe_name));
+    let file_path: PathBuf = dest_dir.join(format!("ennroll-update-{}-{}", uuid::Uuid::new_v4(), safe_name));
     let total = resp.content_length();
 
     let mut file = tokio::fs::File::create(&file_path)
@@ -325,9 +405,11 @@ where
         }
     }
 
-    file.flush()
-        .await
-        .map_err(|e| format!("Dosya tamamlanamadı: {}", e))?;
+    if let Err(e) = file.flush().await {
+        drop(file);
+        let _ = tokio::fs::remove_file(&file_path).await;
+        return Err(format!("Dosya tamamlanamadı: {}", e));
+    }
     drop(file);
 
     let actual_sha256 = bytes_to_hex(&hasher.finalize());
@@ -359,8 +441,18 @@ pub fn launch_installer(installer_path: &Path) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new(installer_path)
-            .spawn()
+        let is_msi = installer_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("msi"));
+        let mut cmd = if is_msi {
+            let mut c = std::process::Command::new("msiexec");
+            c.arg("/i").arg(installer_path);
+            c
+        } else {
+            std::process::Command::new(installer_path)
+        };
+        cmd.spawn()
             .map_err(|e| format!("Kurulum başlatılamadı: {}", e))?;
         Ok(())
     }
@@ -574,9 +666,32 @@ mod tests {
 
         assert!(res.is_err());
         assert!(res.unwrap_err().contains("SHA-256"));
-        let expected_file = temp_dir.join("ennroll-update-Ennroll_1.3.0_x64-setup.exe");
-        assert!(!expected_file.exists());
+        let remaining: Vec<_> = std::fs::read_dir(&temp_dir)
+            .unwrap()
+            .flatten()
+            .collect();
+        assert!(remaining.is_empty());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_validate_release_download_url_and_installer_name() {
+        assert!(validate_release_download_url(
+            "https://github.com/deezwend/ennroll/releases/download/v2.2.1/Ennroll_2.2.1_x64-setup.exe"
+        )
+        .is_ok());
+        assert!(validate_release_download_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/123"
+        )
+        .is_err());
+        assert!(validate_release_download_url("http://github.com/deezwend/ennroll/releases/download/v1/a.exe").is_err());
+        assert!(validate_release_download_url("https://evil.example/setup.exe").is_err());
+        assert!(validate_release_download_url("https://github.com/other/repo/releases/download/v1/a.exe").is_err());
+        assert!(validate_release_download_url("https://user@github.com/deezwend/ennroll/releases/download/v1/a.exe").is_err());
+        assert!(validate_release_download_url("https://github.com/deezwend/ennroll/releases/download/../evil.exe").is_err());
+        assert!(is_supported_installer_name("Ennroll_setup.exe"));
+        assert!(is_supported_installer_name("Ennroll_setup.MSI"));
+        assert!(!is_supported_installer_name("Ennroll.bat"));
     }
 }

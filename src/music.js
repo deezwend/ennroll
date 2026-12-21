@@ -1,5 +1,6 @@
 import './music.css';
 import { textField } from './controls.js';
+import { PROFILE_LIMITS, sanitizeImageDataUrl } from './profile.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -117,8 +118,9 @@ function avatarNode(user, userId, isDjUser = false, sizeClass = '') {
   const name = user?.name || userId || '?';
   chip.dataset.tip = isDjUser ? `${name} (DJ)` : name;
   if (user?.color) chip.style.backgroundColor = user.color;
-  if (user?.avatar) {
-    chip.style.backgroundImage = `url("${user.avatar.replaceAll('"', '')}")`;
+  const safeAvatar = sanitizeImageDataUrl(user?.avatar, PROFILE_LIMITS.avatarMaxBytes);
+  if (safeAvatar) {
+    chip.style.backgroundImage = `url("${safeAvatar}")`;
   } else {
     chip.textContent = initialChar(name);
   }
@@ -243,7 +245,8 @@ function createSlider({ label, min = 0, max = 100, value = 0, compact = false, o
   };
 }
 
-export function setupMusic({ send, library, player, toast, artwork } = {}) {
+export function setupMusic({ send, library, player, toast, artwork, now } = {}) {
+  const clockNow = typeof now === 'function' ? now : () => Date.now();
   const progressText = new Map();
 
   let state = {
@@ -259,6 +262,7 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
     lastVolume: 0.7,
     muted: false,
     pendingSeekMs: null,
+    pendingSeekChannelId: null,
     seekingUntil: 0,
   };
 
@@ -268,8 +272,8 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
 
   function dispatch(action) {
     if (typeof send !== 'function') return Promise.resolve();
-    return Promise.resolve(send(action)).catch((err) => {
-      safeNotify(String(err?.message || err), true);
+    return Promise.resolve(send(action)).catch(() => {
+      // send() already displays an error toast before rejecting.
     });
   }
 
@@ -382,13 +386,16 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
     value: 0,
     compact: true,
     onInput: (ms) => {
+      const ch = activeUserChannel();
       state.pendingSeekMs = ms;
+      state.pendingSeekChannelId = ch?.id || null;
       compactTime.textContent = fmtMs(ms);
     },
     onCommit: (ms) => {
       const ch = activeUserChannel();
       if (!ch || !canControl()) return;
       state.pendingSeekMs = ms;
+      state.pendingSeekChannelId = ch.id;
       state.seekingUntil = Date.now() + 900;
       dispatch({ op: 'seek', channel: ch.id, position_ms: Math.round(ms) });
     },
@@ -498,13 +505,16 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
     max: 1000,
     value: 0,
     onInput: (ms) => {
+      const ch = viewedChannel();
       state.pendingSeekMs = ms;
+      state.pendingSeekChannelId = ch?.id || null;
       seekCurLabel.textContent = fmtMs(ms);
     },
     onCommit: (ms) => {
       const ch = viewedChannel();
       if (!ch || !canControl()) return;
       state.pendingSeekMs = ms;
+      state.pendingSeekChannelId = ch.id;
       state.seekingUntil = Date.now() + 900;
       dispatch({ op: 'seek', channel: ch.id, position_ms: Math.round(ms) });
     },
@@ -639,6 +649,7 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && state.dialogOpen) {
       e.preventDefault();
+      e.stopImmediatePropagation();
       closeDialog();
     }
   });
@@ -765,7 +776,11 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
   function computePositionMs(ch, track) {
     if (!ch) return 0;
     if (ch.waiting) return Math.max(0, Number(ch.position_ms) || 0);
-    if (state.pendingSeekMs !== null && Date.now() < state.seekingUntil) {
+    if (
+      state.pendingSeekMs !== null &&
+      state.pendingSeekChannelId === ch.id &&
+      Date.now() < state.seekingUntil
+    ) {
       return state.pendingSeekMs;
     }
     const mine = activeUserChannel();
@@ -779,7 +794,7 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
     }
     const base = Number(ch.position_ms) || 0;
     const updated = Number(ch.updated_ms) || 0;
-    const elapsed = ch.playing && updated > 0 ? Math.max(0, Date.now() - updated) : 0;
+    const elapsed = ch.playing && updated > 0 ? Math.max(0, clockNow() - updated) : 0;
     const raw = base + elapsed;
     const dur = Number(track?.duration_ms) || 0;
     return dur > 0 ? Math.min(dur, raw) : raw;
@@ -1299,6 +1314,7 @@ export function setupMusic({ send, library, player, toast, artwork } = {}) {
     state.confirmDeleteId = null;
     state.confirmClear = false;
     state.pendingSeekMs = null;
+    state.pendingSeekChannelId = null;
     state.seekingUntil = 0;
     closeDialog();
     sidebar.classList.add('hidden');

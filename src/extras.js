@@ -736,7 +736,8 @@ export function initExtras({
         if (latest?.is_spinning || !chainRun.awaitingSpin) return;
         if (!matchesStep(latest)) return stopChain();
         if (!latest?.ready_mode) {
-          await safeSend({ type: 'set_ready_mode', enabled: true });
+          const readyOk = await safeSend({ type: 'set_ready_mode', enabled: true });
+          if (!readyOk) return;
         }
         if (chainRun.chain === run && chainRun.awaitingSpin) await safeSend({ type: 'spin' });
       }, DEFAULT_CHAIN_STEP_DELAY_MS);
@@ -817,7 +818,8 @@ export function initExtras({
           if (!matchesStep(latest)) return stopChain();
           clearChainTimer();
           if (!latest?.ready_mode) {
-            await safeSend({ type: 'set_ready_mode', enabled: true });
+            const readyOk = await safeSend({ type: 'set_ready_mode', enabled: true });
+            if (!readyOk) return;
           }
           await safeSend({ type: 'spin' });
         };
@@ -1018,7 +1020,7 @@ export function initExtras({
         area.oninput = () => {
           step.customItems = area.value
             .split('\n')
-            .map((x) => x.trim())
+            .map((x) => x.trim().slice(0, MAX_OPTION_CHARS))
             .filter(Boolean);
         };
         card.append(area);
@@ -1181,8 +1183,9 @@ export function initExtras({
     cancelBtn.onclick = bulkModal.close;
 
     function computeParsed() {
+      const latestState = getState() || lastState;
       return parseBulkInput(bulkState.text, {
-        existingOptions: bulkState.replace ? [] : (state?.options || []),
+        existingOptions: bulkState.replace ? [] : (latestState?.options || []),
         splitByComma: bulkState.splitByComma,
         maxChars: MAX_OPTION_CHARS,
       });
@@ -1398,6 +1401,7 @@ export function initExtras({
     if (event.key !== 'Escape') return;
     for (const modal of [teamModal, chainModal, bulkModal, summaryModal]) {
       if (modal.isOpen()) {
+        event.stopImmediatePropagation();
         modal.close();
         break;
       }
@@ -1434,9 +1438,9 @@ export function initExtras({
     addPlayersBtn.disabled = locked;
     refreshLiveDuplicateHint();
 
-    if (teamModal.isOpen()) renderTeamModal();
+    if (teamModal.isOpen() && !teamModal.body.contains(document.activeElement) && !document.querySelector(':popover-open')) renderTeamModal();
     if (summaryModal.isOpen()) renderSummaryModal();
-    if (bulkModal.isOpen()) renderBulkModal();
+    if (bulkModal.isOpen() && !bulkModal.body.contains(document.activeElement)) renderBulkModal();
     if (chainRun.active) renderChainBanner();
   }
 
@@ -1485,7 +1489,7 @@ export function initExtras({
         } catch {
           // ignore
         }
-        await loadChainStep(nextStep, { autoSpin: true });
+        await loadChainStep(nextStep, { autoSpin: Boolean(nextStep.autoContinue) });
       }, DEFAULT_CHAIN_STEP_DELAY_MS);
     } else {
       chainRun.currentStepId = nextStep.id;

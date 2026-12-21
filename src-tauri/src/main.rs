@@ -190,11 +190,13 @@ async fn show_notification(title: String, body: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn check_for_updates() -> Result<UpdateCheckResult, String> {
-    updater::check_for_updates_from(
+    let result = updater::check_for_updates_from(
         updater::DEFAULT_RELEASE_API_URL,
         updater::current_app_version(),
     )
-    .await
+    .await?;
+    updater::record_checked_update(&result);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -202,20 +204,45 @@ async fn download_and_install_update(
     app: AppHandle,
     download_url: String,
     asset_name: String,
-    sha256: Option<String>,
+    #[allow(unused_variables)] sha256: Option<String>,
 ) -> Result<DownloadResult, String> {
+    let checked = updater::get_checked_update()
+        .ok_or_else(|| "Önce güncelleme kontrolü yapılmalıdır.".to_string())?;
+    let expected_url = checked
+        .download_url
+        .as_deref()
+        .ok_or_else(|| "Bu sürüm için indirilebilir kurulum dosyası bulunamadı.".to_string())?;
+    let expected_asset = checked
+        .asset_name
+        .as_deref()
+        .ok_or_else(|| "Bu sürüm için kurulum dosyası adı bulunamadı.".to_string())?;
+    if !checked.has_update || download_url.trim() != expected_url || asset_name.trim() != expected_asset {
+        return Err("İstenen güncelleme bilgisi son sürüm kontrolü ile eşleşmiyor.".to_string());
+    }
+    let expected_sha256 = checked.sha256.as_deref().ok_or_else(|| {
+        "Bu sürüm için SHA-256 doğrulama özeti bulunamadı; otomatik kurulum güvenlik nedeniyle engellendi.".to_string()
+    })?;
+    updater::validate_release_download_url(expected_url)?;
+    if !updater::is_supported_installer_name(expected_asset) {
+        return Err("Desteklenmeyen kurulum dosyası türü.".to_string());
+    }
     let dest_dir = std::env::temp_dir().join("ennroll-updates");
     let app_for_progress = app.clone();
     let result = updater::download_update_to_dir(
-        &download_url,
-        &asset_name,
-        sha256.as_deref(),
+        expected_url,
+        expected_asset,
+        Some(expected_sha256),
         &dest_dir,
         move |progress| {
             let _ = app_for_progress.emit("update_progress", progress);
         },
     )
     .await?;
+
+    if !result.verified {
+        let _ = tokio::fs::remove_file(Path::new(&result.file_path)).await;
+        return Err("Güncelleme dosyası doğrulanamadı.".to_string());
+    }
 
     updater::launch_installer(Path::new(&result.file_path))?;
     app.exit(0);

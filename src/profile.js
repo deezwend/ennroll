@@ -62,18 +62,22 @@ export function loadProfile(storage = localStorage, fallbackColor = '#d96b27') {
 
 export function saveProfile(profile, storage = localStorage, fallbackColor = '#d96b27') {
   const normalized = normalizeProfile(profile, fallbackColor);
-  storage.setItem(PROFILE_STORAGE_KEYS.name, normalized.name);
-  storage.setItem(PROFILE_STORAGE_KEYS.color, normalized.color);
-  storage.setItem(PROFILE_STORAGE_KEYS.bio, normalized.bio);
-  if (normalized.avatar) {
-    storage.setItem(PROFILE_STORAGE_KEYS.avatar, normalized.avatar);
-  } else {
-    storage.removeItem(PROFILE_STORAGE_KEYS.avatar);
-  }
-  if (normalized.banner) {
-    storage.setItem(PROFILE_STORAGE_KEYS.banner, normalized.banner);
-  } else {
-    storage.removeItem(PROFILE_STORAGE_KEYS.banner);
+  try {
+    storage.setItem(PROFILE_STORAGE_KEYS.name, normalized.name);
+    storage.setItem(PROFILE_STORAGE_KEYS.color, normalized.color);
+    storage.setItem(PROFILE_STORAGE_KEYS.bio, normalized.bio);
+    if (normalized.avatar) {
+      storage.setItem(PROFILE_STORAGE_KEYS.avatar, normalized.avatar);
+    } else {
+      storage.removeItem(PROFILE_STORAGE_KEYS.avatar);
+    }
+    if (normalized.banner) {
+      storage.setItem(PROFILE_STORAGE_KEYS.banner, normalized.banner);
+    } else {
+      storage.removeItem(PROFILE_STORAGE_KEYS.banner);
+    }
+  } catch {
+    // Ignore storage quota/access errors so UI and room profile updates still proceed.
   }
   return normalized;
 }

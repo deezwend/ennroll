@@ -19,6 +19,10 @@ const MAX_BIO_CHARS: usize = 140;
 const MAX_AVATAR_BYTES: usize = 120 * 1024;
 const MAX_BANNER_BYTES: usize = 240 * 1024;
 const MAX_SUGGESTION_CHARS: usize = 48;
+const MAX_OPTION_CHARS: usize = 48;
+const MAX_OPTIONS: usize = 200;
+const MAX_COLOR_CHARS: usize = 32;
+const DEFAULT_USER_COLOR: &str = "#D96B27";
 const MAX_HISTORY: usize = 200;
 const MAX_UNDO: usize = 10;
 const ANONYMOUS_NAME: &str = "Gizli";
@@ -55,6 +59,21 @@ pub fn sanitize_image_data_url(input: &str, max_bytes: usize) -> String {
         }
     }
     String::new()
+}
+
+pub fn sanitize_color(input: &str) -> String {
+    let trimmed = input.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_COLOR_CHARS {
+        return DEFAULT_USER_COLOR.to_string();
+    }
+    if trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'#' || b == b'-')
+    {
+        trimmed.to_string()
+    } else {
+        DEFAULT_USER_COLOR.to_string()
+    }
 }
 
 pub fn sanitize_profile(name: &str, bio: &str, avatar: &str, banner: &str) -> [String; 4] {
@@ -332,6 +351,28 @@ impl Room {
             self.state.history.extend(entry.history);
             self.state.history.truncate(MAX_HISTORY);
         } else {
+            let remaining = self
+                .state
+                .options
+                .iter()
+                .filter(|o| !entry.added.contains(&o.id))
+                .count();
+            let to_restore = entry
+                .options
+                .iter()
+                .filter(|(_, option)| {
+                    !self
+                        .state
+                        .options
+                        .iter()
+                        .any(|o| !entry.added.contains(&o.id) && o.id == option.id)
+                })
+                .count();
+            if remaining + to_restore > MAX_OPTIONS {
+                return Err(format!(
+                    "Geri alma {MAX_OPTIONS} seçenek sınırını aşacağı için yapılamadı."
+                ));
+            }
             self.state.options.retain(|o| !entry.added.contains(&o.id));
             for (index, option) in entry.options {
                 if !self.state.options.iter().any(|o| o.id == option.id) {
@@ -589,6 +630,9 @@ impl Room {
         suggestions.shuffle(&mut StdRng::from_entropy());
         self.state.options.clear();
         for suggestion in suggestions {
+            if self.state.options.len() >= MAX_OPTIONS {
+                break;
+            }
             let id = self.push_option(&suggestion.user_id, suggestion.text);
             self.vault.authors.insert(id, suggestion.user_id);
             if anonymous {
@@ -801,6 +845,7 @@ impl Room {
                 key,
             } => {
                 let [name, bio, avatar, banner] = sanitize_profile(&name, &bio, &avatar, &banner);
+                let color = sanitize_color(&color);
                 let name = if name.is_empty() {
                     "Misafir".to_string()
                 } else {
@@ -848,6 +893,7 @@ impl Room {
                 banner,
             } => {
                 let [name, bio, avatar, banner] = sanitize_profile(&name, &bio, &avatar, &banner);
+                let color = sanitize_color(&color);
                 if !name.is_empty() {
                     if let Some(u) = self.state.users.iter_mut().find(|u| u.id == actor) {
                         u.name = name.clone();
@@ -872,18 +918,21 @@ impl Room {
             ClientMsg::AddOption { text } => {
                 self.require(actor, permissions.add)?;
                 self.check_editable()?;
-                let text = text.trim();
+                if self.state.options.len() >= MAX_OPTIONS {
+                    return Err(format!("En fazla {MAX_OPTIONS} seçenek eklenebilir."));
+                }
+                let text = sanitize_text(&text, MAX_OPTION_CHARS);
                 if !text.is_empty() {
-                    self.push_option(actor, text.to_string());
+                    self.push_option(actor, text);
                 }
             }
             ClientMsg::EditOption { id, text } => {
                 self.may_touch(actor, &id)?;
                 self.check_editable()?;
-                let text = text.trim();
+                let text = sanitize_text(&text, MAX_OPTION_CHARS);
                 if !text.is_empty() {
                     if let Some(option) = self.state.options.iter_mut().find(|o| o.id == id) {
-                        option.text = text.to_string();
+                        option.text = text;
                     }
                 }
             }
@@ -939,9 +988,12 @@ impl Room {
                 };
                 let mut added = Vec::new();
                 for item in items {
-                    let item = item.trim();
+                    if self.state.options.len() >= MAX_OPTIONS {
+                        break;
+                    }
+                    let item = sanitize_text(&item, MAX_OPTION_CHARS);
                     if !item.is_empty() {
-                        added.push(self.push_option(actor, item.to_string()));
+                        added.push(self.push_option(actor, item));
                     }
                 }
                 if !old.is_empty() {

@@ -2,7 +2,25 @@ use crate::models::{PersistedHostSession, PersistedSession, RoomState, SavedList
 use chrono::Local;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use uuid::Uuid;
+
+static SESSION_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static LISTS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static SESSION_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn session_lock() -> &'static Mutex<()> {
+    SESSION_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn lists_lock() -> &'static Mutex<()> {
+    LISTS_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+pub fn next_session_gen() -> u64 {
+    SESSION_GEN.fetch_add(1, Ordering::SeqCst) + 1
+}
 
 fn ennroll_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
@@ -27,17 +45,28 @@ pub fn load_session_from(path: &Path) -> Option<PersistedSession> {
     serde_json::from_str::<PersistedSession>(&content).ok()
 }
 
-pub fn save_session_to(path: &Path, session: &PersistedSession) -> Result<(), String> {
+fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let json = serde_json::to_string_pretty(session).map_err(|e| e.to_string())?;
-    let tmp_path = path.with_extension("json.tmp");
-    fs::write(&tmp_path, json).map_err(|e| e.to_string())?;
+    let stem = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data");
+    let tmp_path = path.with_file_name(format!("{stem}.{}.tmp", Uuid::new_v4().simple()));
+    fs::write(&tmp_path, content).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        e.to_string()
+    })?;
     fs::rename(&tmp_path, path).map_err(|e| {
         let _ = fs::remove_file(&tmp_path);
         e.to_string()
     })
+}
+
+pub fn save_session_to(path: &Path, session: &PersistedSession) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(session).map_err(|e| e.to_string())?;
+    write_atomic(path, &json)
 }
 
 pub fn clear_session_at(path: &Path) -> Result<(), String> {
@@ -53,10 +82,22 @@ pub fn load_session() -> Option<PersistedSession> {
 }
 
 pub fn save_session(session: &PersistedSession) -> Result<(), String> {
+    let _guard = session_lock().lock().map_err(|e| e.to_string())?;
+    next_session_gen();
+    save_session_to(&session_storage_path(), session)
+}
+
+pub fn save_session_if_current(session: &PersistedSession, expected_gen: u64) -> Result<(), String> {
+    let _guard = session_lock().lock().map_err(|e| e.to_string())?;
+    if SESSION_GEN.load(Ordering::SeqCst) != expected_gen {
+        return Ok(());
+    }
     save_session_to(&session_storage_path(), session)
 }
 
 pub fn clear_session() -> Result<(), String> {
+    let _guard = session_lock().lock().map_err(|e| e.to_string())?;
+    next_session_gen();
     clear_session_at(&session_storage_path())
 }
 
@@ -119,14 +160,8 @@ pub fn host_session_from_room_state(
     })
 }
 
-pub fn load_lists() -> Vec<SavedList> {
-    let path = storage_path();
-    if let Ok(content) = fs::read_to_string(&path) {
-        if let Ok(lists) = serde_json::from_str::<Vec<SavedList>>(&content) {
-            return lists;
-        }
-    }
-    let defaults = vec![
+fn default_lists() -> Vec<SavedList> {
+    vec![
         SavedList {
             id: Uuid::new_v4().to_string(),
             name: "Bu akşam ne oynasak?".to_string(),
@@ -151,15 +186,42 @@ pub fn load_lists() -> Vec<SavedList> {
             ],
             updated_at: Local::now().format("%d.%m.%Y").to_string(),
         },
-    ];
-    let _ = save_all(&defaults);
-    defaults
+    ]
+}
+
+fn load_lists_strict() -> Result<Vec<SavedList>, String> {
+    let path = storage_path();
+    match fs::read_to_string(&path) {
+        Ok(content) => serde_json::from_str::<Vec<SavedList>>(&content)
+            .map_err(|_| "Kayıtlı listeler dosyası okunamadı veya bozuk.".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(default_lists()),
+        Err(e) => Err(format!("Kayıtlı listeler okunamadı: {e}")),
+    }
+}
+
+pub fn load_lists() -> Vec<SavedList> {
+    let _guard = lists_lock().lock().ok();
+    let path = storage_path();
+    match fs::read_to_string(&path) {
+        Ok(content) => {
+            if let Ok(lists) = serde_json::from_str::<Vec<SavedList>>(&content) {
+                return lists;
+            }
+            default_lists()
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let defaults = default_lists();
+            let _ = save_all(&defaults);
+            defaults
+        }
+        Err(_) => default_lists(),
+    }
 }
 
 fn save_all(lists: &[SavedList]) -> Result<(), String> {
     let path = storage_path();
     let json = serde_json::to_string_pretty(lists).map_err(|e| e.to_string())?;
-    fs::write(&path, json).map_err(|e| e.to_string())
+    write_atomic(&path, &json)
 }
 
 pub fn upsert_list(name: String, items: Vec<String>) -> Result<Vec<SavedList>, String> {
@@ -175,7 +237,8 @@ pub fn upsert_list(name: String, items: Vec<String>) -> Result<Vec<SavedList>, S
     if clean_items.is_empty() {
         return Err("Listeye en az bir seçenek ekleyin.".to_string());
     }
-    let mut lists = load_lists();
+    let _guard = lists_lock().lock().map_err(|e| e.to_string())?;
+    let mut lists = load_lists_strict()?;
     let now = Local::now().format("%d.%m.%Y %H:%M").to_string();
     if let Some(existing) = lists
         .iter_mut()
@@ -199,7 +262,8 @@ pub fn upsert_list(name: String, items: Vec<String>) -> Result<Vec<SavedList>, S
 }
 
 pub fn delete_list(id: &str) -> Result<Vec<SavedList>, String> {
-    let mut lists = load_lists();
+    let _guard = lists_lock().lock().map_err(|e| e.to_string())?;
+    let mut lists = load_lists_strict()?;
     lists.retain(|l| l.id != id);
     save_all(&lists)?;
     Ok(lists)
@@ -365,5 +429,15 @@ mod tests {
         assert_eq!(restored.offline_users[0].id, "guest-1");
         assert!(restored.offline_users[0].peer_ip.is_empty());
         assert_eq!(PersistedHostSession { offline_users: vec![], ..snapshot }, original);
+    }
+
+    #[test]
+    fn save_session_gen_advances_and_skips_stale_writes() {
+        let g1 = next_session_gen();
+        let g2 = next_session_gen();
+        assert!(g2 > g1);
+        let stale = PersistedSession::Host(sample_host_session());
+        // Must return Ok without touching the real session file when generation is stale.
+        assert!(save_session_if_current(&stale, g1).is_ok());
     }
 }

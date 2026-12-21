@@ -28,13 +28,14 @@ import {
   saveThemePrefs,
   THEME_PRESETS,
 } from './theme.js';
-import { launchConfetti, SLICE_COLORS, USER_COLORS, WheelRenderer } from './wheel.js';
+import { launchConfetti, SLICE_COLORS, stopConfetti, USER_COLORS, WheelRenderer } from './wheel.js';
 import {
   computeCropDrawRect,
   exportCroppedImage,
   getInitialLetter,
   loadProfile,
   PROFILE_LIMITS,
+  sanitizeImageDataUrl,
   saveProfile,
   validateAndReadImageFile,
 } from './profile.js';
@@ -195,6 +196,10 @@ const appState = {
     zoom: 1,
     offsetX: 0,
     offsetY: 0,
+    transforms: {
+      avatar: { zoom: 1, offsetX: 0, offsetY: 0 },
+      banner: { zoom: 1, offsetX: 0, offsetY: 0 },
+    },
     dragging: false,
     startX: 0,
     startY: 0,
@@ -322,8 +327,9 @@ function renderAudioSettings() {
 
 function applyAvatarElement(avatarEl, initialEl, { avatar, name, color }) {
   if (!avatarEl) return;
-  if (avatar) {
-    avatarEl.style.backgroundImage = `url("${avatar}")`;
+  const safeAvatar = sanitizeImageDataUrl(avatar, PROFILE_LIMITS.avatarMaxBytes);
+  if (safeAvatar) {
+    avatarEl.style.backgroundImage = `url("${safeAvatar}")`;
     avatarEl.style.backgroundColor = color || USER_COLORS[0];
     if (initialEl) initialEl.textContent = '';
   } else {
@@ -335,8 +341,9 @@ function applyAvatarElement(avatarEl, initialEl, { avatar, name, color }) {
 
 function applyBannerElement(bannerEl, { banner, color }) {
   if (!bannerEl) return;
-  if (banner) {
-    bannerEl.style.backgroundImage = `url("${banner}")`;
+  const safeBanner = sanitizeImageDataUrl(banner, PROFILE_LIMITS.bannerMaxBytes);
+  if (safeBanner) {
+    bannerEl.style.backgroundImage = `url("${safeBanner}")`;
     bannerEl.style.backgroundColor = color || 'var(--elevated)';
   } else {
     bannerEl.style.backgroundImage = '';
@@ -424,6 +431,12 @@ function loadProfileDraftIntoEditor() {
     bio: appState.userBio,
     avatar: appState.userAvatar,
     banner: appState.userBanner,
+  };
+  appState.cropState.lastAvatarSource = null;
+  appState.cropState.lastBannerSource = null;
+  appState.cropState.transforms = {
+    avatar: { zoom: 1, offsetX: 0, offsetY: 0 },
+    banner: { zoom: 1, offsetX: 0, offsetY: 0 },
   };
   els.profileName.value = appState.profileDraft.name;
   els.profileBioInput.value = appState.profileDraft.bio;
@@ -550,6 +563,11 @@ function openCropModal(kind, img, { reset = true } = {}) {
     cs.zoom = 1;
     cs.offsetX = 0;
     cs.offsetY = 0;
+  } else {
+    const saved = cs.transforms[kind] || { zoom: 1, offsetX: 0, offsetY: 0 };
+    cs.zoom = saved.zoom;
+    cs.offsetX = saved.offsetX;
+    cs.offsetY = saved.offsetY;
   }
 
   els.cropModal.classList.remove('hidden');
@@ -558,6 +576,8 @@ function openCropModal(kind, img, { reset = true } = {}) {
 
 function closeCropModal() {
   appState.cropState.dragging = false;
+  appState.cropState.img = null;
+  appState.cropState.kind = null;
   els.cropModal.classList.add('hidden');
 }
 
@@ -570,10 +590,13 @@ function applyCropModal() {
       normOffsetX: cs.offsetX / els.cropCanvas.width,
       normOffsetY: cs.offsetY / els.cropCanvas.height,
     });
+    cs.transforms[cs.kind] = { zoom: cs.zoom, offsetX: cs.offsetX, offsetY: cs.offsetY };
     if (cs.kind === 'avatar') {
       appState.profileDraft.avatar = dataUrl;
+      cs.lastAvatarSource = cs.img;
     } else {
       appState.profileDraft.banner = dataUrl;
+      cs.lastBannerSource = cs.img;
     }
     renderProfileEditorPreview();
     closeCropModal();
@@ -586,11 +609,6 @@ async function handleProfileImageSelected(file, kind) {
   if (!file) return;
   try {
     const { img } = await validateAndReadImageFile(file);
-    if (kind === 'avatar') {
-      appState.cropState.lastAvatarSource = img;
-    } else {
-      appState.cropState.lastBannerSource = img;
-    }
     openCropModal(kind, img, { reset: true });
   } catch (err) {
     showToast(err instanceof Error ? err.message : 'Görsel yüklenemedi.', true);
@@ -850,6 +868,8 @@ function enterRoomView() {
 }
 
 function resetLocalRoomUi() {
+  wheel.stop();
+  stopConfetti(els.confettiCanvas);
   music.reset();
   shelf.sync(null);
   decision.reset();
@@ -907,8 +927,11 @@ async function promoteSelfToHost() {
     showToast('Oda kurucusu ayrıldı — oda sahipliği sana devredildi!');
     return true;
   } catch (err) {
-    appState.migrating = false;
+    stopAllReconnects();
+    appState.reconnectTarget = null;
+    invoke('leave_room').catch(() => {});
     showToast(`Oda sahipliği devralınamadı: ${String(err)}`, true);
+    resetLocalRoomUi();
     return false;
   }
 }
@@ -920,6 +943,8 @@ async function handleUnexpectedDisconnect(message) {
 
   // If we are actively inside a room, keep the user in the room view and run failover/reconnect.
   if (appState.roomState && appState.myUserId) {
+    wheel.stop();
+    stopConfetti(els.confettiCanvas);
     appState.migrating = true;
     appState.localSpinAnimating = false;
     appState.activeSpin = null;
@@ -1009,6 +1034,8 @@ async function handleUnexpectedDisconnect(message) {
 
 async function handleLeaveRoom() {
   stopAllReconnects();
+  wheel.stop();
+  stopConfetti(els.confettiCanvas);
   appState.reconnectTarget = null;
   appState.isHost = false;
   await invoke('leave_room').catch(() => {});
@@ -1216,7 +1243,10 @@ function renderOptions(options, locked) {
       editInput.className = 'option-edit-input';
       editInput.value = opt.text;
 
+      let settled = false;
       const commit = () => {
+        if (settled) return;
+        settled = true;
         const val = editInput.value.trim();
         appState.editingOptionId = null;
         if (val && val !== opt.text) {
@@ -1229,8 +1259,12 @@ function renderOptions(options, locked) {
       editInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
+          e.stopPropagation();
           commit();
         } else if (e.key === 'Escape') {
+          settled = true;
+          e.preventDefault();
+          e.stopPropagation();
           appState.editingOptionId = null;
           renderOptions(appState.roomState.options, false);
         }
@@ -1364,17 +1398,31 @@ async function shareWithRoom(content) {
   const room = appState.roomState;
   const recipients = room?.users.filter(u => u.id !== appState.myUserId && u.status !== 'offline');
   if (!recipients?.length) return showToast('Odada paylaşabileceğiniz başka oyuncu yok.', true);
+  let parts;
   try {
-    const parts = typeof content === 'string' ? [content] : packList(content);
+    parts = typeof content === 'string' ? [content] : packList(content);
     if (parts.some(text => [...text].length > 1000)) throw Error('Mesaj 1000 karakteri aşıyor.');
-    for (const {id: to} of recipients) {
+  } catch (err) {
+    return showToast(String(err), true);
+  }
+  let sentCount = 0;
+  let lastError = null;
+  for (const { id: to } of recipients) {
+    try {
       for (const text of parts) {
         if (appState.roomState?.room_id !== room.room_id) return;
         await invoke('send_action', { action: { type: 'direct_message', to, text } });
       }
+      sentCount += 1;
+    } catch (err) {
+      lastError = err;
     }
-    showToast('Paylaşım gönderildi.');
-  } catch (err) { showToast(String(err), true); }
+  }
+  if (sentCount > 0) {
+    showToast(lastError ? `Paylaşım ${sentCount}/${recipients.length} oyuncuya gönderildi.` : 'Paylaşım gönderildi.');
+  } else if (lastError) {
+    showToast(String(lastError), true);
+  }
 }
 
 function renderSavedLists() {
@@ -1957,8 +2005,8 @@ async function handleInstallUpdate() {
     showToast(String(err), true);
     els.updateInstallBtn.disabled = false;
     els.updateInstallBtn.textContent = 'Tekrar Dene';
-    els.updateCloseBtn.disabled = false;
   } finally {
+    els.updateCloseBtn.disabled = false;
     appState.isDownloadingUpdate = false;
   }
 }
@@ -2010,7 +2058,7 @@ els.themeResetBtn.addEventListener('click', () => {
   showToast('Tema varsayılana sıfırlandı');
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape' || $('status-menu').matches(':popover-open')) return;
+  if (e.key !== 'Escape' || e.defaultPrevented || $('status-menu').matches(':popover-open')) return;
   if (!els.cropModal.classList.contains('hidden')) {
     closeCropModal();
   } else if (!els.profileViewModal.classList.contains('hidden')) {
@@ -2019,6 +2067,8 @@ document.addEventListener('keydown', (e) => {
     closeUpdateModal();
   } else if (!els.settingsModal.classList.contains('hidden')) {
     closeSettingsModal();
+  } else if (!els.winnerModal.classList.contains('hidden')) {
+    closeWinnerModal();
   } else {
     chat.close();
   }

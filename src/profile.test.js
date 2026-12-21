@@ -129,3 +129,17 @@ test('computeCropDrawRect covers frame and clamps pan offsets', () => {
   assert.equal(zoomed.maxOffsetX, 320);
   assert.equal(zoomed.maxOffsetY, 110);
 });
+
+test('saveProfile ignores storage quota errors cleanly', () => {
+  const brokenStorage = {
+    setItem: () => {
+      throw new Error('QuotaExceededError');
+    },
+    removeItem: () => {
+      throw new Error('QuotaExceededError');
+    },
+  };
+  const saved = saveProfile({ name: 'Ada', color: '#111111', bio: 'Merhaba' }, brokenStorage);
+  assert.equal(saved.name, 'Ada');
+  assert.equal(saved.color, '#111111');
+});

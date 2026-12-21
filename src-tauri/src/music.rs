@@ -285,6 +285,11 @@ fn is_valid_next(ch: &Channel, id: &str) -> bool {
         .any(|(i, q)| i != ch.index && q == id)
 }
 
+fn shuffle_seed(now: u64, ch: &Channel) -> u64 {
+    let entropy = rand::random::<u64>();
+    now ^ ch.updated_ms.rotate_left(13) ^ (ch.index as u64).rotate_left(29) ^ (ch.queue.len() as u64).rotate_left(7) ^ entropy
+}
+
 fn sync_next(ch: &mut Channel, seed: u64) {
     if !ch.shuffle || ch.queue.len() <= 1 {
         ch.next.clear();
@@ -340,7 +345,8 @@ impl Music {
         let res = self.apply_inner(actor, host, users, action, now);
         if res.is_ok() {
             for ch in &mut self.channels {
-                sync_next(ch, now ^ ch.updated_ms);
+                let seed = shuffle_seed(now, ch);
+                sync_next(ch, seed);
             }
         }
         res
@@ -1117,7 +1123,8 @@ impl Music {
         }
         if changed {
             for ch in &mut self.channels {
-                sync_next(ch, now ^ ch.updated_ms);
+                let seed = shuffle_seed(now, ch);
+                sync_next(ch, seed);
             }
         }
     }
@@ -1161,7 +1168,8 @@ impl Music {
         }
         if changed {
             for ch in &mut self.channels {
-                sync_next(ch, now ^ ch.updated_ms);
+                let seed = shuffle_seed(now, ch);
+                sync_next(ch, seed);
             }
         }
         changed
@@ -1429,7 +1437,7 @@ impl Music {
                 None
             };
             ch.index =
-                next_idx.unwrap_or_else(|| pick_other_index(len, ch.index, now ^ ch.updated_ms));
+                next_idx.unwrap_or_else(|| pick_other_index(len, ch.index, shuffle_seed(now, ch)));
             ch.next.clear();
         } else if ch.index + 1 < len {
             ch.index += 1;
@@ -1456,7 +1464,7 @@ impl Music {
             ch.position_ms = 0;
             ch.updated_ms = now;
         }
-        let seed = now ^ self.channels[ch_idx].updated_ms;
+        let seed = shuffle_seed(now, &self.channels[ch_idx]);
         sync_next(&mut self.channels[ch_idx], seed);
     }
 
@@ -3044,5 +3052,28 @@ mod tests {
         // Restore clears next.
         m.restore(200);
         assert!(m.channels[0].next.is_empty());
+    }
+
+    #[test]
+    fn shuffle_seed_varies_for_five_track_queue() {
+        let mut ch = Channel::new(DEFAULT_CHANNEL_ID.to_string(), "Genel".to_string(), 100);
+        ch.shuffle = true;
+        ch.queue = vec![
+            SHA_A.to_string(),
+            SHA_B.to_string(),
+            "c".repeat(64),
+            "d".repeat(64),
+            "e".repeat(64),
+        ];
+        ch.index = 0;
+        let mut picked = std::collections::HashSet::new();
+        for _ in 0..40 {
+            ch.next.clear();
+            let seed = shuffle_seed(100, &ch);
+            sync_next(&mut ch, seed);
+            assert_ne!(ch.next, SHA_A);
+            picked.insert(ch.next.clone());
+        }
+        assert!(picked.len() >= 2, "expected shuffle to pick varied tracks, got {picked:?}");
     }
 }

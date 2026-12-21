@@ -460,3 +460,72 @@ fn restored_rooms_return_to_the_veto_step() {
     assert!(decision(&restored).ready.is_empty());
     assert_eq!(restored.state.options.len(), 3);
 }
+
+#[test]
+fn option_lengths_counts_and_colors_are_bounded() {
+    let mut room = room();
+    act(
+        &mut room,
+        "h",
+        ClientMsg::AddOption {
+            text: "a".repeat(120),
+        },
+    );
+    assert_eq!(room.state.options[0].text.chars().count(), 48);
+
+    act(
+        &mut room,
+        "h",
+        ClientMsg::LoadOptions {
+            items: (0..250).map(|i| format!("opt-{i}")).collect(),
+            replace: true,
+        },
+    );
+    assert_eq!(room.state.options.len(), 200);
+    assert!(room
+        .apply(
+            "h",
+            None,
+            ClientMsg::AddOption {
+                text: "overflow".into()
+            },
+            NOW
+        )
+        .is_err());
+
+    act(
+        &mut room,
+        "h",
+        ClientMsg::UpdateProfile {
+            name: "Host".into(),
+            color: "url(https://evil.test)".into(),
+            bio: String::new(),
+            avatar: String::new(),
+            banner: String::new(),
+        },
+    );
+    assert_eq!(room.state.users[0].color, "#D96B27");
+
+    // Undo must not push total options above MAX_OPTIONS.
+    let mut full = self::room();
+    act(
+        &mut full,
+        "h",
+        ClientMsg::LoadOptions {
+            items: (0..200).map(|i| format!("full-{i}")).collect(),
+            replace: true,
+        },
+    );
+    let del_id = full.state.options[0].id.clone();
+    act(&mut full, "h", ClientMsg::DeleteOption { id: del_id });
+    act(
+        &mut full,
+        "h",
+        ClientMsg::AddOption {
+            text: "replacement".into(),
+        },
+    );
+    assert_eq!(full.state.options.len(), 200);
+    assert!(full.apply("h", None, ClientMsg::Undo, NOW).is_err());
+    assert_eq!(full.state.options.len(), 200);
+}

@@ -920,3 +920,48 @@ test('prefetches next 3 distinct playable tracks, wraps on repeat all, uses shuf
   await flushMicrotasks();
   assert.deepEqual(prefetched, []);
 });
+
+test('does not restart ended audio on sync update and ignores AbortError toast', async t => {
+  const { audioElements } = setupEnv(t);
+  const toasts = [];
+  let rejectPlay = null;
+  const player = createPlayer({
+    send: async () => {},
+    toast: (msg, kind) => toasts.push({ msg, kind }),
+    getBlob: async id => ({ id }),
+    now: () => 180_000,
+  });
+
+  const room = makeRoom({
+    queue: ['yt:endedTrack1'],
+    updated_ms: 0,
+    position_ms: 180_000,
+    playing: true,
+  });
+  player.update(room, 'me');
+  await flushMicrotasks();
+  const audio = audioElements[0];
+  assert.ok(audio);
+
+  // Trigger AbortError from play() -> must stay silent.
+  audio.play = () => new Promise((_res, rej) => { rejectPlay = rej; });
+  audio.paused = true;
+  audio.ended = false;
+  audio.duration = 180;
+  player.update(room, 'me');
+  const abortErr = Object.assign(new Error('interrupted'), { name: 'AbortError' });
+  rejectPlay(abortErr);
+  await flushMicrotasks();
+  assert.deepEqual(toasts, []);
+
+  // Once track has ended at duration, periodic sync must not call play() again.
+  let playCalls = 0;
+  audio.play = () => { playCalls += 1; return Promise.resolve(); };
+  audio.paused = true;
+  audio.ended = true;
+  audio.duration = 180;
+  audio.currentTime = 180;
+  player.update(room, 'me');
+  await flushMicrotasks();
+  assert.equal(playCalls, 0);
+});

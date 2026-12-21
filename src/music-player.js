@@ -314,6 +314,7 @@ export function createPlayer({ send, toast, getBlob, prefetch, now } = {}) {
       res.catch(err => {
         if (token !== loadToken) return;
         const name = err?.name || '';
+        if (name === 'AbortError') return;
         if (name === 'NotAllowedError') {
           toastOnce(
             `${activeChannelId}:${activeTrackId}:blocked`,
@@ -499,6 +500,11 @@ export function createPlayer({ send, toast, getBlob, prefetch, now } = {}) {
     if (mode === 'audio' && audio && audioLoaded) {
       if (waiting) {
         emitReady();
+      }
+      const dur = Number(audio.duration);
+      const atEnd = Boolean(audio.ended) && (!Number.isFinite(dur) || dur <= 0 || targetSec >= dur - 0.5);
+      if (playing && atEnd) {
+        return;
       }
       seekAudio(audio, targetSec);
       if (playing && audio.paused) {

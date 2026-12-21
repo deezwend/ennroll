@@ -48,16 +48,22 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<Vec<u8>, String> {
     let mut data = Vec::new();
     loop {
-        let Some(Ok(Message::Binary(part))) = ws.next().await else {
-            return Err(LOST.into());
-        };
-        if part.is_empty() {
-            break;
+        match ws.next().await {
+            Some(Ok(Message::Binary(part))) => {
+                if part.is_empty() {
+                    break;
+                }
+                if part.len() > CHUNK || data.len() + part.len() > media::MAX_BYTES {
+                    return Err("Dosya çok büyük.".into());
+                }
+                data.extend_from_slice(&part);
+            }
+            Some(Ok(Message::Ping(payload))) => {
+                let _ = ws.send(Message::Pong(payload)).await;
+            }
+            Some(Ok(Message::Pong(_))) => continue,
+            _ => return Err(LOST.into()),
         }
-        if part.len() > CHUNK || data.len() + part.len() > media::MAX_BYTES {
-            return Err("Dosya çok büyük.".into());
-        }
-        data.extend_from_slice(&part);
     }
     let id = id.to_owned();
     let room = room.to_owned();
@@ -77,13 +83,20 @@ pub(super) async fn serve(
     hub: &Hub,
     mut ws: WebSocketStream<tokio::net::TcpStream>,
 ) -> Result<(), String> {
-    let Some(Ok(Message::Text(text))) = ws.next().await else {
-        return Err(LOST.into());
+    let text = loop {
+        match ws.next().await {
+            Some(Ok(Message::Text(t))) => break t,
+            Some(Ok(Message::Ping(payload))) => {
+                let _ = ws.send(Message::Pong(payload)).await;
+            }
+            Some(Ok(Message::Pong(_))) => continue,
+            _ => return Err(LOST.into()),
+        }
     };
     let q: Query = serde_json::from_str(&text).map_err(|_| LOST)?;
-    if !hub.tokens.lock().await.contains_key(&q.token) {
+    let Some(actor_id) = hub.tokens.lock().await.get(&q.token).cloned() else {
         return Err(LOST.into());
-    }
+    };
     if q.op == "clock" {
         return ws
             .send(Message::Text(now_ms().to_string().into()))
@@ -94,7 +107,13 @@ pub(super) async fn serve(
         return Err(LOST.into());
     }
     let _permit = hub.transfers.acquire().await.map_err(|_| LOST)?;
-    let shared = media::shared(&hub.room_id, &q.id) && media::has(&q.id);
+    let room_id_check = hub.room_id.clone();
+    let media_id_check = q.id.clone();
+    let shared = tokio::task::spawn_blocking(move || {
+        media::shared(&room_id_check, &media_id_check) && media::has(&media_id_check)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     if q.op == "get" {
         let available = shared
             && hub
@@ -115,6 +134,23 @@ pub(super) async fn serve(
         let data = read_local(q.id).await?;
         send_bytes(&mut ws, &data).await?;
     } else if q.op == "put" {
+        let allowed = {
+            let room = hub.room.lock().await;
+            let music = &room.state.music;
+            actor_id == hub.host_id
+                || music.open_controls
+                || music.djs.iter().any(|id| id == &actor_id)
+                || music
+                    .channels
+                    .iter()
+                    .any(|c| c.members.iter().any(|m| m == &actor_id))
+        };
+        if !allowed {
+            return ws
+                .send(Message::Text("forbidden".into()))
+                .await
+                .map_err(|_| LOST.into());
+        }
         if !shared {
             ws.send(Message::Text("send".into()))
                 .await
@@ -166,9 +202,15 @@ async fn connect(r: &Remote, op: &str, id: &str) -> Result<Socket, String> {
 }
 
 async fn reply(ws: &mut Socket) -> Result<String, String> {
-    match ws.next().await {
-        Some(Ok(Message::Text(t))) => Ok(t.to_string()),
-        _ => Err(LOST.into()),
+    loop {
+        match ws.next().await {
+            Some(Ok(Message::Text(t))) => return Ok(t.to_string()),
+            Some(Ok(Message::Ping(payload))) => {
+                let _ = ws.send(Message::Pong(payload)).await;
+            }
+            Some(Ok(Message::Pong(_))) => continue,
+            _ => return Err(LOST.into()),
+        }
     }
 }
 
@@ -233,8 +275,15 @@ pub async fn share_audio(
     if r.room != room || !media::valid_id(&id) {
         return Err(LOST.into());
     }
-    if restore && !media::shared(&room, &id) {
-        return Ok(());
+    if restore {
+        let room_check = room.clone();
+        let id_check = id.clone();
+        let is_shared = tokio::task::spawn_blocking(move || media::shared(&room_check, &id_check))
+            .await
+            .map_err(|e| e.to_string())?;
+        if !is_shared {
+            return Ok(());
+        }
     }
     tokio::time::timeout(Duration::from_secs(90), async {
         let mut ws = connect(&r, "put", &id).await?;
@@ -244,10 +293,17 @@ pub async fn share_audio(
             send_bytes(&mut ws, &data).await?;
             answer = reply(&mut ws).await?;
         }
+        if answer == "forbidden" {
+            return Err("Bu odada müzik yükleme yetkin yok.".into());
+        }
         if answer != "ok" {
             return Err(LOST.into());
         }
-        media::share(&room, &id)
+        let room_share = room.clone();
+        let id_share = id.clone();
+        tokio::task::spawn_blocking(move || media::share(&room_share, &id_share))
+            .await
+            .map_err(|e| e.to_string())?
     })
     .await
     .map_err(|_| LOST)?

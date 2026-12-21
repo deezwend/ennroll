@@ -116,16 +116,26 @@ pub async fn download(url: String, host: bool) -> Result<String, String> {
     let normalized = validate_and_normalize_url(&url)?;
     let source_key = normalized.as_str().to_string();
 
-    if let Ok(Some(cached_id)) = with_default_cache(|cache| cache.lookup_source(&source_key)) {
+    let lookup_key = source_key.clone();
+    if let Ok(Some(cached_id)) = tokio::task::spawn_blocking(move || {
+        with_default_cache(|cache| cache.lookup_source(&lookup_key))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    {
         return Ok(cached_id);
     }
 
     let fetched = fetch_safe_audio(normalized).await?;
-    let id = with_default_cache(|cache| {
-        let id = cache.put_bytes(&fetched.bytes, quota_for(host))?;
-        cache.record_source(&source_key, &id)?;
-        Ok(id)
-    })?;
+    let id = tokio::task::spawn_blocking(move || {
+        with_default_cache(|cache| {
+            let id = cache.put_bytes(&fetched.bytes, quota_for(host))?;
+            cache.record_source(&source_key, &id)?;
+            Ok(id)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(id)
 }
 
@@ -465,7 +475,6 @@ impl CacheState {
             .map_err(|e| format!("sqlite lookup failed: {e}"))?;
 
         if existing_in_db.is_some() && path.is_file() {
-            self.evict_for(0, quota, Some(&id))?;
             self.touch_blob(&id)?;
             return Ok(id);
         }

@@ -55,11 +55,18 @@ function popup(anchor, role, rect = anchor.getBoundingClientRect()) {
 }
 
 export function setChoices(button, items, selected) {
+  if (!Array.isArray(items) || items.length === 0) {
+    button.value = '';
+    button.textContent = '';
+    button.onclick = null;
+    button.onkeydown = null;
+    return;
+  }
   function choose(item) {
-    button.value = item.id;
+    button.value = String(item.id);
     button.textContent = item.name;
   }
-  choose(items.find(item => item.id === selected) || items[0]);
+  choose(items.find(item => String(item.id) === String(selected)) || items[0]);
   button.setAttribute('aria-haspopup', 'listbox');
   button.setAttribute('aria-expanded', 'false');
   button.onkeydown = event => {
@@ -74,7 +81,7 @@ export function setChoices(button, items, selected) {
     for (const item of items) {
       const option = element('button', 'ui-row', item.name);
       option.setAttribute('role', 'option');
-      option.setAttribute('aria-selected', String(item.id === button.value));
+      option.setAttribute('aria-selected', String(String(item.id) === String(button.value)));
       option.onclick = () => {
         choose(item);
         panel.close();
@@ -92,7 +99,7 @@ export function setChoices(button, items, selected) {
       }
     };
     panel.open();
-    panel.querySelector('[aria-selected=true]').focus();
+    (panel.querySelector('[aria-selected=true]') || panel.firstElementChild)?.focus();
   };
 }
 
@@ -145,8 +152,9 @@ export function colorButton(initial) {
 
 function editMenu(event, notify) {
   event.preventDefault();
-  const field = event.target.closest('textarea, input[type=text], input:not([type])');
-  const selected = field ? field.value.slice(field.selectionStart, field.selectionEnd) : String(getSelection());
+  const rawField = event.target.closest('textarea, input[type=text], input:not([type])');
+  const field = rawField && !rawField.disabled ? rawField : null;
+  const selected = rawField ? rawField.value.slice(rawField.selectionStart, rawField.selectionEnd) : String(getSelection());
   if (!field && !selected) return;
   const panel = popup(field || event.target, 'menu', {
     left: event.clientX, top: event.clientY, bottom: event.clientY,
@@ -167,6 +175,8 @@ function editMenu(event, notify) {
     if (selected) action('Kes', () => document.execCommand('cut'));
     action('Yapıştır', async () => {
       const text = await navigator.clipboard.readText();
+      if (!field.isConnected || field.disabled) return;
+      if (document.activeElement !== field) field.focus({ preventScroll: true });
       if (document.activeElement === field) document.execCommand('insertText', false, text);
     });
     action('Tümünü seç', () => field.select());
