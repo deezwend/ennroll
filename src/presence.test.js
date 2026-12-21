@@ -19,6 +19,23 @@ test('sidebar retains disconnected members and recognizes them on return', () =>
   assert.deepEqual(roomMembers(null), []);
 });
 
+test('roomMembers deduplicates users by id keeping online entries first', () => {
+  const room = {
+    users: [
+      { id: 'me', name: 'Ben', status: 'online' },
+      { id: 'u1', name: 'Ali', status: 'idle' },
+    ],
+    offline_users: [
+      { id: 'u1', name: 'Ali', status: 'offline' },
+      { id: 'u2', name: 'Veli', status: 'offline' },
+      { id: 'u2', name: 'Veli', status: 'offline' },
+    ],
+  };
+  const members = roomMembers(room);
+  assert.deepEqual(members.map(u => u.id), ['me', 'u1', 'u2']);
+  assert.equal(members[1].status, 'idle');
+});
+
 test('formatPresenceNotification formats joined, online, and offline messages in Turkish', () => {
   assert.deepEqual(formatPresenceNotification({ type: 'joined', name: 'Ali' }), {
     title: 'Yeni Katılımcı',

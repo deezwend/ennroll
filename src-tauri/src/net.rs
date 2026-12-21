@@ -807,8 +807,19 @@ impl AppNetState {
         let (ws_stream, _) = connect_res;
         let (mut write, mut read) = ws_stream.split();
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
+        let saved_session = storage::load_session();
         let user_id = existing_user_id
             .filter(|s| !s.trim().is_empty())
+            .or_else(|| match &saved_session {
+                Some(PersistedSession::Client(saved))
+                    if saved.host_ip.trim() == clean_ip
+                        && saved.port == port
+                        && !saved.user_id.trim().is_empty() =>
+                {
+                    Some(saved.user_id.clone())
+                }
+                _ => None,
+            })
             .unwrap_or_else(|| Uuid::new_v4().to_string());
 
         // Proves on rejoin that this is the same member, so hidden data stays private.
@@ -817,11 +828,11 @@ impl AppNetState {
             .lock()
             .await
             .entry(user_id.clone())
-            .or_insert_with(|| match storage::load_session() {
+            .or_insert_with(|| match &saved_session {
                 Some(PersistedSession::Client(saved))
                     if saved.user_id == user_id && !saved.key.is_empty() =>
                 {
-                    saved.key
+                    saved.key.clone()
                 }
                 _ => Uuid::new_v4().to_string(),
             })
@@ -1202,6 +1213,57 @@ mod tests {
         state.disconnect(&guest.id, true);
         assert_eq!(state.users.len(), 2);
         assert!(state.offline_users.is_empty());
+    }
+
+    #[test]
+    fn rejoin_with_new_id_and_same_name_replaces_offline_entry() {
+        let mut state = sample_room_state();
+        let guest = state.users[1].clone();
+        state.disconnect(&guest.id, false);
+        assert_eq!(state.offline_users.len(), 1);
+
+        let mut rejoined = guest.clone();
+        rejoined.id = "guest-b-new".into();
+        rejoined.name = format!("  {}  ", guest.name.to_uppercase());
+        state.join(rejoined.clone());
+        assert!(state.offline_users.is_empty());
+        assert_eq!(state.users.len(), 3);
+        assert_eq!(state.users.last(), Some(&rejoined));
+
+        state.disconnect(&rejoined.id, false);
+        assert_eq!(state.offline_users.len(), 1);
+        assert_eq!(state.offline_users[0].id, "guest-b-new");
+    }
+
+    #[test]
+    fn dedupe_offline_users_and_offline_except_remove_duplicates() {
+        let mut state = sample_room_state();
+        let mut dup_online_name = state.users[1].clone();
+        dup_online_name.id = "guest-b-old".into();
+        dup_online_name.name = "  burak ".into();
+        dup_online_name.status = crate::models::Presence::Offline;
+
+        let mut dup_offline_a = state.users[2].clone();
+        dup_offline_a.id = "guest-c-old-1".into();
+        dup_offline_a.status = crate::models::Presence::Offline;
+        let mut dup_offline_b = dup_offline_a.clone();
+        dup_offline_b.id = "guest-c-old-2".into();
+        dup_offline_b.name = "CEM".into();
+
+        state.users.remove(2); // Cem is only offline now
+        state.offline_users = vec![dup_online_name, dup_offline_a.clone(), dup_offline_b];
+        state.dedupe_offline_users();
+        assert_eq!(state.offline_users.len(), 1);
+        assert_eq!(state.offline_users[0].id, "guest-c-old-1");
+
+        // Also test offline_except deduplicates when users and offline_users overlap.
+        let mut overlap = state.users[1].clone();
+        overlap.id = "guest-b-stale".into();
+        state.offline_users.push(overlap);
+        let excepted = state.offline_except("host-a");
+        assert_eq!(excepted.len(), 2);
+        assert_eq!(excepted[0].id, "guest-b");
+        assert_eq!(excepted[1].id, "guest-c-old-1");
     }
 
     #[test]

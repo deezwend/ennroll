@@ -197,6 +197,7 @@ impl Room {
             countdown_until: 0,
             closed: false,
         };
+        room.state.dedupe_offline_users();
         room.state.is_spinning = false;
         if room.enabled_count() < 2 {
             room.state.ready_mode = false;
@@ -819,6 +820,7 @@ impl Room {
                     if !peer_ip.is_empty() {
                         u.peer_ip = peer_ip;
                     }
+                    self.state.dedupe_offline_users();
                 } else {
                     self.state.join(UserInfo {
                         id: user_id,

@@ -292,30 +292,69 @@ impl UserInfo {
     }
 }
 
+fn same_member_name(a: &str, b: &str) -> bool {
+    let a = a.trim();
+    let b = b.trim();
+    !a.is_empty() && a.to_lowercase() == b.to_lowercase()
+}
+
 impl RoomState {
+    pub fn dedupe_offline_users(&mut self) {
+        let mut kept: Vec<UserInfo> = Vec::new();
+        for entry in std::mem::take(&mut self.offline_users) {
+            let matches_online = self
+                .users
+                .iter()
+                .any(|u| u.id == entry.id || same_member_name(&u.name, &entry.name));
+            let matches_kept = kept
+                .iter()
+                .any(|u| u.id == entry.id || same_member_name(&u.name, &entry.name));
+            if !matches_online && !matches_kept {
+                kept.push(entry);
+            }
+        }
+        self.offline_users = kept;
+    }
+
     pub fn disconnect(&mut self, id: &str, explicit_leave: bool) {
         if let Some(index) = self.users.iter().position(|u| u.id == id && !u.is_host) {
             let user = self.users.remove(index);
             if !explicit_leave {
+                self.offline_users
+                    .retain(|u| u.id != user.id && !same_member_name(&u.name, &user.name));
                 self.offline_users.push(user.into_offline());
             }
         }
     }
 
     pub fn join(&mut self, user: UserInfo) {
-        self.offline_users.retain(|u| u.id != user.id);
-        self.users.push(user);
+        self.offline_users
+            .retain(|u| u.id != user.id && !same_member_name(&u.name, &user.name));
+        if let Some(existing) = self.users.iter_mut().find(|u| u.id == user.id) {
+            *existing = user;
+        } else {
+            self.users.push(user);
+        }
     }
 
     // After a host change or restart, only the host is connected until guests rejoin.
     pub fn offline_except(&self, host_id: &str) -> Vec<UserInfo> {
-        self.users
+        let mut result: Vec<UserInfo> = Vec::new();
+        for user in self
+            .users
             .iter()
             .chain(&self.offline_users)
             .filter(|u| u.id != host_id)
-            .cloned()
-            .map(UserInfo::into_offline)
-            .collect()
+        {
+            if result
+                .iter()
+                .any(|u| u.id == user.id || same_member_name(&u.name, &user.name))
+            {
+                continue;
+            }
+            result.push(user.clone().into_offline());
+        }
+        result
     }
 }
 

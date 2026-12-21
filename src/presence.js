@@ -1,5 +1,16 @@
 export function roomMembers(room) {
-  return [...(room?.users ?? []), ...(room?.offline_users ?? [])];
+  const result = [];
+  const seenIds = new Set();
+  for (const user of [...(room?.users ?? []), ...(room?.offline_users ?? [])]) {
+    if (!user) continue;
+    if (user.id) {
+      const id = String(user.id);
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+    }
+    result.push(user);
+  }
+  return result;
 }
 
 export const statuses = {
