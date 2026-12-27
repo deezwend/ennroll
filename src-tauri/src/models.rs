@@ -48,10 +48,21 @@ pub struct WheelOption {
     pub vetoed_by: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SpinOutcome {
+    #[default]
+    Draw,
+    Eliminated,
+    Winner { option_id: String, eliminated_text: String },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HistoryEntry {
     pub id: String,
     pub text: String,
+    #[serde(default)]
+    pub outcome: SpinOutcome,
     pub author_name: String,
     pub author_color: String,
     pub spinner_name: String,

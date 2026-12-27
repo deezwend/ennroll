@@ -1,7 +1,7 @@
 import { musicSession } from './music-session.js';
 import { createShelf, packList, copyName } from './shared-lists.js';
 import { createDecision } from './decision.js';
-import { canTouch, roomControls, wheelOptions } from './rules.js';
+import { canTouch, historyLabel, roomControls, wheelOptions } from './rules.js';
 import { initExtras } from './extras.js';
 import { initControls, setChoices, colorButton, textField } from './controls.js';
 import { invoke } from '@tauri-apps/api/core';
@@ -142,6 +142,7 @@ const els = {
   clearHistoryBtn: $('clear-history-btn'),
   historyList: $('history-list'),
   winnerModal: $('winner-modal'),
+  winnerTag: $('winner-tag'),
   winnerColorBar: $('winner-color-bar'),
   winnerText: $('winner-text'),
   winnerAuthor: $('winner-author'),
@@ -221,7 +222,7 @@ const appState = {
   savedLists: [],
   editingOptionId: null,
   activeSpin: null,
-  lastSpinResult: null,
+  removableOptionId: null,
   localSpinAnimating: false,
   availableUpdate: null,
   isCheckingUpdate: false,
@@ -1353,7 +1354,7 @@ function renderHistory(history) {
 
     const text = document.createElement('span');
     text.className = 'history-text';
-    text.textContent = entry.text;
+    text.textContent = historyLabel(entry);
 
     const time = document.createElement('span');
     time.className = 'history-time';
@@ -1531,39 +1532,39 @@ function switchTab(tabName) {
   });
 }
 
-function openWinnerModal(spin, wasAutoEliminated) {
-  appState.lastSpinResult = { spin, wasAutoEliminated };
-
-  const target = appState.roomState?.options.find((o) => o.id === spin.target_option_id);
+function openWinnerModal(spin, { entry, eliminated_id }) {
+  const winner = entry.outcome?.kind === 'winner';
+  const resultId = winner ? entry.outcome.option_id : spin.target_option_id;
+  const target = appState.roomState?.options.find((o) => o.id === resultId);
   const sliceColor = SLICE_COLORS[(target?.color_index ?? spin.target_index) % SLICE_COLORS.length];
   const access = roomControls(appState.roomState, appState.myUserId);
 
   els.winnerColorBar.style.background = sliceColor;
-  els.winnerText.textContent = spin.target_text;
+  els.winnerTag.textContent = winner ? 'KAZANAN' : eliminated_id ? 'ELENEN' : 'SONUÇ';
+  els.winnerText.textContent = entry.text;
 
   els.winnerAuthor.innerHTML = '';
   const sq = document.createElement('span');
   sq.className = 'author-square';
-  sq.style.background = spin.author_color;
+  sq.style.background = entry.author_color;
   const atxt = document.createElement('span');
-  atxt.textContent = `Ekleyen: ${spin.author_name}`;
+  atxt.textContent = `Ekleyen: ${entry.author_name}`;
   els.winnerAuthor.append(sq, atxt);
 
-  els.winnerSpinner.textContent = `Çeviren: ${spin.spinner_name}`;
+  els.winnerSpinner.textContent = `Çeviren: ${entry.spinner_name}`;
 
   const readyMode = Boolean(appState.roomState && appState.roomState.ready_mode);
 
-  if (wasAutoEliminated) {
-    els.winnerEliminatedNote.classList.remove('hidden');
-    els.winnerEliminateBtn.classList.add('hidden');
-  } else {
-    els.winnerEliminatedNote.classList.add('hidden');
-    const removable = target && canTouch(access, target, appState.myUserId);
-    els.winnerEliminateBtn.classList.toggle('hidden', !removable || readyMode);
-  }
-
-  const canRespin = readyMode && access.spin && access.enabled >= 2;
-  els.winnerRespinBtn.disabled = !canRespin;
+  els.winnerEliminatedNote.classList.toggle('hidden', !eliminated_id);
+  const lastOut = entry.outcome?.eliminated_text;
+  els.winnerEliminatedNote.textContent = !winner ? 'Çarktan çıkarıldı'
+    : lastOut === entry.text ? 'Aynı adlı diğer seçenek elendi.'
+    : `“${lastOut}” son turda elendi.`;
+  const removable = !eliminated_id && !readyMode && target && canTouch(access, target, appState.myUserId);
+  appState.removableOptionId = removable ? resultId : null;
+  els.winnerEliminateBtn.classList.toggle('hidden', !removable);
+  els.winnerRespinBtn.classList.toggle('hidden', winner);
+  els.winnerRespinBtn.disabled = winner || !readyMode || !access.spin || access.enabled < 2;
 
   els.winnerModal.classList.remove('hidden');
 }
@@ -1819,10 +1820,10 @@ els.winnerModal.addEventListener('click', (e) => {
 });
 
 els.winnerEliminateBtn.addEventListener('click', () => {
-  if (appState.lastSpinResult) {
+  if (appState.removableOptionId) {
     sendAction({
       type: 'delete_option',
-      id: appState.lastSpinResult.spin.target_option_id,
+      id: appState.removableOptionId,
     });
   }
   closeWinnerModal();
@@ -1872,18 +1873,20 @@ listen('net_event', (event) => {
     wheel.spinTo(spin, () => {
       appState.localSpinAnimating = false;
       els.spinStatusBar.classList.add('hidden');
-      music.duck();
-      playWin();
-      launchConfetti(els.confettiCanvas);
     });
   } else if (msg.type === 'spin_finished') {
     appState.localSpinAnimating = false;
     els.spinStatusBar.classList.add('hidden');
     if (appState.activeSpin && appState.activeSpin.spin_id === msg.spin_id) {
+      if (!msg.eliminated_id || msg.entry.outcome?.kind === 'winner') {
+        music.duck();
+        playWin();
+        launchConfetti(els.confettiCanvas);
+      }
       // Joint decision shows and votes on the result in its own panel.
       if (!appState.roomState?.decision) {
-        openWinnerModal(appState.activeSpin, Boolean(msg.eliminated_id));
-        extras.onWinner(msg.entry);
+        openWinnerModal(appState.activeSpin, msg);
+        extras.onSpinFinished(msg);
       }
       appState.activeSpin = null;
     }

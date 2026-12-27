@@ -1356,6 +1356,7 @@ input::placeholder {
 }
 
 .eliminated-note {
+  overflow-wrap: anywhere;
   background: var(--danger-bg);
   border: var(--border-w) solid var(--danger);
   color: var(--text);

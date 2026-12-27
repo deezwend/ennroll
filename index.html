@@ -167,7 +167,7 @@
           <div class="wheel-controls">
             <button id="ready-mode-btn" class="btn btn-green btn-lg" type="button">Hazır Moda Geç</button>
             <button id="spin-btn" class="btn btn-primary btn-lg" type="button" disabled>Çarkı Çevir</button>
-            <label class="toggle-chip" for="elimination-toggle">
+            <label class="toggle-chip" for="elimination-toggle" data-tip="Her turda çarkın gösterdiği seçenek elenir. Sona kalan kazanır.">
               <input id="elimination-toggle" type="checkbox" />
               <span>Otomatik Eleme</span>
             </label>
@@ -271,7 +271,7 @@
       <div class="modal-card">
         <div id="winner-color-bar" class="winner-color-bar"></div>
         <div class="modal-body">
-          <div class="winner-tag">SONUÇ</div>
+          <div id="winner-tag" class="winner-tag">SONUÇ</div>
           <h2 id="winner-text">-</h2>
           <div class="winner-meta">
             <span id="winner-author" class="author-badge"></span>

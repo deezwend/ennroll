@@ -1,5 +1,5 @@
 import './extras.css';
-import { roomControls } from './rules.js';
+import { historyLabel, roomControls } from './rules.js';
 import { textField, setChoices } from './controls.js';
 import {
   DEFAULT_CHAIN_STEP_DELAY_MS,
@@ -728,21 +728,24 @@ export function initExtras({
     chainRun.awaitingContinue = false;
     renderChainBanner();
 
-    if (autoSpin) {
-      clearChainTimer();
-      chainRun.timerId = setTimeout(async () => {
-        if (!chainRun.active || chainRun.currentStepId !== step.id) return;
-        const latest = getState() || lastState;
-        if (latest?.is_spinning || !chainRun.awaitingSpin) return;
-        if (!matchesStep(latest)) return stopChain();
-        if (!latest?.ready_mode) {
-          const readyOk = await safeSend({ type: 'set_ready_mode', enabled: true });
-          if (!readyOk) return;
-        }
-        if (chainRun.chain === run && chainRun.awaitingSpin) await safeSend({ type: 'spin' });
-      }, DEFAULT_CHAIN_STEP_DELAY_MS);
-    }
+    if (autoSpin) scheduleChainSpin(step);
     return true;
+  }
+
+  function scheduleChainSpin(step) {
+    const run = chainRun.chain;
+    clearChainTimer();
+    chainRun.timerId = setTimeout(async () => {
+      if (!chainRun.active || chainRun.currentStepId !== step.id) return;
+      const latest = getState() || lastState;
+      if (latest?.is_spinning || !chainRun.awaitingSpin) return;
+      if (!matchesStep(latest)) return stopChain();
+      if (!latest?.ready_mode) {
+        const readyOk = await safeSend({ type: 'set_ready_mode', enabled: true });
+        if (!readyOk) return;
+      }
+      if (chainRun.chain === run && chainRun.awaitingSpin) await safeSend({ type: 'spin' });
+    }, DEFAULT_CHAIN_STEP_DELAY_MS);
   }
 
   async function startChain(chain) {
@@ -1350,7 +1353,9 @@ export function initExtras({
         summaryModal.body.append(sec);
       };
 
-      addRankSection('En Çok Çıkan Sonuçlar', summary.topWinners, 'x');
+      if (summary.topWinners.length > 0) {
+        addRankSection('En Çok Çıkan Sonuçlar', summary.topWinners, 'x');
+      }
       if (summary.topSpinners.length > 0) {
         addRankSection('En Çok Çevirenler', summary.topSpinners, ' çevirme');
       }
@@ -1361,7 +1366,7 @@ export function initExtras({
       summary.recent.forEach((entry) => {
         const row = el('li', 'extras-rank-row');
         row.append(
-          el('span', 'extras-rank-name', entry.text),
+          el('span', 'extras-rank-name', historyLabel(entry)),
           el('span', 'extras-rank-count', entry.spinner_name || '-')
         );
         recentList.append(row);
@@ -1444,12 +1449,18 @@ export function initExtras({
     if (chainRun.active) renderChainBanner();
   }
 
-  function onWinner(entry) {
+  function onSpinFinished({ entry, eliminated_id }) {
     if (!entry || !chainRun.active || !chainRun.chain || chainRun.finished || !chainRun.awaitingSpin) return;
-    chainRun.awaitingSpin = false;
     clearChainTimer();
     const step = getActiveStep();
     if (!step) return;
+    if (entry.outcome?.kind === 'eliminated') {
+      // The host sends the updated room after this event. Keep the same step until the final.
+      chainRun.items = getState().options.filter((o) => o.id !== eliminated_id).map((o) => o.text);
+      if (step.autoContinue) scheduleChainSpin(step);
+      return;
+    }
+    chainRun.awaitingSpin = false;
 
     const { nextStepId, matchedBranch } = resolveNextChainStep(step, entry.text, chainRun.chain.steps);
     const nextStep = nextStepId !== 'stop'
@@ -1501,5 +1512,5 @@ export function initExtras({
   }
 
   update(lastState);
-  return { update, onWinner };
+  return { update, onSpinFinished };
 }

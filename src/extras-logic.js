@@ -1,3 +1,5 @@
+import { historyLabel } from './rules.js';
+
 export const MAX_OPTION_CHARS = 48;
 export const MAX_SHARE_CHARS = 1000;
 export const DEFAULT_CHAIN_STEP_DELAY_MS = 1400;
@@ -577,11 +579,12 @@ export function buildRoundSummary(history = []) {
   const authorCounts = new Map();
 
   for (const entry of entries) {
-    const text = String(entry?.text || '').trim();
     const spinner = String(entry?.spinner_name || '').trim();
+    if (spinner) spinnerCounts.set(spinner, (spinnerCounts.get(spinner) || 0) + 1);
+    if (entry?.outcome?.kind === 'eliminated') continue;
+    const text = String(entry?.text || '').trim();
     const author = String(entry?.author_name || '').trim();
     if (text) winnerCounts.set(text, (winnerCounts.get(text) || 0) + 1);
-    if (spinner) spinnerCounts.set(spinner, (spinnerCounts.get(spinner) || 0) + 1);
     if (author) authorCounts.set(author, (authorCounts.get(author) || 0) + 1);
   }
 
@@ -626,7 +629,7 @@ export function formatRoundSummaryShareText(summary, { roomName = '', limitRecen
     lines.push('Son sonuçlar:');
     summary.recent.slice(0, limitRecent).forEach((entry, idx) => {
       const who = entry.spinner_name ? ` (${entry.spinner_name})` : '';
-      lines.push(`${idx + 1}. ${entry.text}${who}`);
+      lines.push(`${idx + 1}. ${historyLabel(entry)}${who}`);
     });
   }
   return truncateChars(lines.join('\n'), MAX_SHARE_CHARS);

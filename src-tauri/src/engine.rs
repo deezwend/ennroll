@@ -3,7 +3,7 @@
 
 use crate::models::{
     AcceptRule, ClientMsg, Decision, DecisionSettings, HistoryEntry, Phase, RepeatMode, RoomState,
-    ServerMsg, SpinEvent, Suggestion, UndoEntry, UndoInfo, UndoKind, UserInfo, Vault, Veto,
+    ServerMsg, SpinEvent, SpinOutcome, Suggestion, UndoEntry, UndoInfo, UndoKind, UserInfo, Vault, Veto,
     WheelOption, WheelSlice,
 };
 use chrono::{Local, NaiveDate, TimeZone};
@@ -123,12 +123,18 @@ fn clock_label(at_ms: u64) -> String {
 fn blocked_keys(state: &RoomState, current: &HashSet<String>, now: u64) -> HashSet<String> {
     let value = state.rules.repeat_value.max(1);
     let history = &state.history;
+    // In elimination mode, blocking a previous winner from being drawn would protect it.
+    let repeat_key = |entry: &HistoryEntry| match &entry.outcome {
+        SpinOutcome::Winner { eliminated_text, .. }
+            if state.elimination_mode && state.decision.is_none() => text_key(eliminated_text),
+        _ => text_key(&entry.text),
+    };
     match state.rules.repeat {
         RepeatMode::Off => HashSet::new(),
         RepeatMode::LastN => history
             .iter()
             .take(value as usize)
-            .map(|h| text_key(&h.text))
+            .map(repeat_key)
             .collect(),
         RepeatMode::Days => {
             let Some(today) = local_date(now) else {
@@ -141,18 +147,18 @@ fn blocked_keys(state: &RoomState, current: &HashSet<String>, now: u64) -> HashS
                     local_date(h.at_ms)
                         .is_some_and(|date| (today - date).num_days() < i64::from(value))
                 })
-                .map(|h| text_key(&h.text))
+                .map(repeat_key)
                 .collect()
         }
         RepeatMode::Hours => history
             .iter()
             .filter(|h| h.at_ms > 0 && now.saturating_sub(h.at_ms) < u64::from(value) * 3_600_000)
-            .map(|h| text_key(&h.text))
+            .map(repeat_key)
             .collect(),
         RepeatMode::Cycle => {
             let mut seen = HashSet::new();
             for entry in history.iter().rev() {
-                let key = text_key(&entry.text);
+                let key = repeat_key(entry);
                 if current.contains(&key) {
                     seen.insert(key);
                     if seen.len() == current.len() {
@@ -473,10 +479,32 @@ impl Room {
         })
     }
 
+    fn eliminate(&mut self, target_id: &str, entry: &mut HistoryEntry) -> Option<String> {
+        let index = self.state.options.iter().position(|o| o.id == target_id)?;
+        let removed = self.state.options.remove(index);
+        entry.outcome = SpinOutcome::Eliminated;
+
+        // Repeat rules can hide slices temporarily. Only disabled options sit out the final.
+        if self.enabled_count() < 2 {
+            self.state.ready_mode = false;
+            if let Some(winner) = self.state.options.iter().find(|o| !o.disabled) {
+                entry.outcome = SpinOutcome::Winner {
+                    option_id: winner.id.clone(),
+                    eliminated_text: removed.text,
+                };
+                entry.text = winner.text.clone();
+                entry.author_name = winner.author_name.clone();
+                entry.author_color = winner.author_color.clone();
+            }
+        }
+        Some(removed.id)
+    }
+
     pub fn finish_spin(&mut self, spin: &SpinEvent, now: u64) -> (HistoryEntry, Option<String>) {
-        let entry = HistoryEntry {
+        let mut entry = HistoryEntry {
             id: Uuid::new_v4().to_string(),
             text: spin.target_text.clone(),
+            outcome: SpinOutcome::Draw,
             author_name: spin.author_name.clone(),
             author_color: spin.author_color.clone(),
             spinner_name: spin.spinner_name.clone(),
@@ -495,19 +523,10 @@ impl Room {
                 self.commit_result();
             }
         } else {
-            self.record(entry.clone());
             if self.state.elimination_mode {
-                let before = self.state.options.len();
-                self.state
-                    .options
-                    .retain(|o| o.id != spin.target_option_id);
-                if self.state.options.len() < before {
-                    eliminated = Some(spin.target_option_id.clone());
-                    if self.enabled_count() < 2 {
-                        self.state.ready_mode = false;
-                    }
-                }
+                eliminated = self.eliminate(&spin.target_option_id, &mut entry);
             }
+            self.record(entry.clone());
         }
         self.refresh(now);
         (entry, eliminated)

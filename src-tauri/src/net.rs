@@ -1227,6 +1227,7 @@ mod tests {
             decision: None,
             history: vec![HistoryEntry {
                 at_ms: 0,
+                outcome: Default::default(),
                 id: "hist-1".to_string(),
                 text: "Minecraft".to_string(),
                 author_name: "Cem".to_string(),

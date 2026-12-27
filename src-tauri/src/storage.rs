@@ -316,6 +316,7 @@ mod tests {
             vault: Default::default(),
             history: vec![HistoryEntry {
                 at_ms: 0,
+                outcome: Default::default(),
                 id: "hist-1".to_string(),
                 text: "CS2".to_string(),
                 author_name: "Deniz".to_string(),

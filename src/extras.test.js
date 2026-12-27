@@ -266,6 +266,20 @@ test('buildRoundSummary and share formatting aggregate correctly', () => {
   assert.ok(shareText.length <= MAX_SHARE_CHARS);
 });
 
+test('eliminations count as spins but only the survivor wins', () => {
+  const summary = buildRoundSummary([
+    { text: 'B', spinner_name: 'Ali', author_name: 'Ada', outcome: { kind: 'winner', option_id: 'b', eliminated_text: 'C' } },
+    { text: 'A', spinner_name: 'Ali', author_name: 'Berk', outcome: { kind: 'eliminated' } },
+  ]);
+  assert.equal(summary.totalSpins, 2);
+  assert.deepEqual(summary.topSpinners, [{ name: 'Ali', count: 2 }]);
+  assert.deepEqual(summary.topWinners, [{ name: 'B', count: 1 }]);
+  assert.deepEqual(summary.topAuthors, [{ name: 'Ada', count: 1 }]);
+  const shared = formatRoundSummaryShareText(summary);
+  assert.match(shared, /Kazanan · B/);
+  assert.match(shared, /Elenen · A/);
+});
+
 test('extras files pass ui-guard and flat theme rules', () => {
   for (const file of ['src/extras.js', 'src/extras-logic.js', 'src/extras.css']) {
     const content = fs.readFileSync(file, 'utf8');

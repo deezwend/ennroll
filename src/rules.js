@@ -21,6 +21,12 @@ export function canTouch(controls, option, me) {
   return controls.manage || (controls.add && option.author_id === me);
 }
 
+export function historyLabel(entry) {
+  if (entry.outcome?.kind === 'winner') return `Kazanan · ${entry.text}`;
+  if (entry.outcome?.kind === 'eliminated') return `Elenen · ${entry.text}`;
+  return entry.text;
+}
+
 /** Options in wheel order, each with its slice weight. */
 export function wheelOptions(options, slices) {
   if (!slices) return options || [];

@@ -106,6 +106,7 @@ fn past(text: &str, at_ms: u64) -> HistoryEntry {
     HistoryEntry {
         id: text.into(),
         text: text.into(),
+        outcome: SpinOutcome::Draw,
         author_name: "A".into(),
         author_color: "#d96b27".into(),
         spinner_name: "A".into(),
@@ -300,6 +301,102 @@ fn rejection_respins_without_the_rejected_option_then_gives_up() {
     act(&mut room, "a", ClientMsg::DecisionVote { accept: false });
     assert_eq!(decision(&room).phase, Phase::Done);
     assert_eq!(room.state.history[0].text, second.target_text);
+}
+
+#[test]
+fn elimination_awards_the_last_enabled_option_on_the_same_spin() {
+    let mut room = room();
+    add(&mut room, "h", &["Kapalı", "A"]);
+    add(&mut room, "a", &["B"]);
+    add(&mut room, "b", &["C"]);
+    let id = option_id(&room, "Kapalı");
+    act(&mut room, "h", ClientMsg::ToggleOption { id, disabled: true });
+    act(&mut room, "h", ClientMsg::SetEliminationMode { enabled: true });
+    act(&mut room, "h", ClientMsg::SetReadyMode { enabled: true });
+
+    let first = act(&mut room, "h", ClientMsg::Spin).spin.unwrap();
+    let (entry, removed) = room.finish_spin(&first, NOW);
+    assert_eq!(removed, Some(first.target_option_id));
+    assert_eq!(entry.outcome, SpinOutcome::Eliminated);
+    assert_eq!(entry.text, first.target_text);
+    assert!(room.state.ready_mode);
+    assert_eq!(room.state.wheel.len(), 2);
+
+    let last = act(&mut room, "a", ClientMsg::Spin).spin.unwrap();
+    let winner = room.state.options.iter()
+        .find(|o| !o.disabled && o.id != last.target_option_id)
+        .unwrap().clone();
+    let (entry, removed) = room.finish_spin(&last, NOW + 5000);
+    assert_eq!(removed, Some(last.target_option_id));
+    assert_eq!(entry.outcome, SpinOutcome::Winner {
+        option_id: winner.id.clone(),
+        eliminated_text: last.target_text,
+    });
+    assert_eq!(entry.text, winner.text);
+    assert_eq!(entry.author_name, winner.author_name);
+    assert_eq!(entry.author_color, winner.author_color);
+    assert_eq!(entry.spinner_name, "A");
+    assert_eq!(room.state.history.len(), 2);
+    assert_eq!(room.state.history[0], entry);
+    assert_eq!(room.state.options.len(), 2);
+    assert!(room.state.options[0].disabled);
+    assert_eq!(room.state.options[1], winner);
+    assert_eq!(room.state.wheel[0].id, winner.id);
+    assert!(!room.state.ready_mode);
+    assert!(room.apply("h", None, ClientMsg::Spin, NOW).is_err());
+}
+
+#[test]
+fn elimination_counts_repeat_blocked_options_and_identifies_equal_labels_by_id() {
+    let mut room = room();
+    add(&mut room, "h", &["A", "B"]);
+    add(&mut room, "a", &["B"]);
+    room.state.history = vec![past("B", NOW)];
+    let rules = DrawRules { repeat: RepeatMode::LastN, repeat_value: 1, ..Default::default() };
+    act(&mut room, "h", ClientMsg::SetDrawRules { rules });
+    act(&mut room, "h", ClientMsg::SetEliminationMode { enabled: true });
+    act(&mut room, "h", ClientMsg::SetReadyMode { enabled: true });
+    assert_eq!(wheel_texts(&room), ["A"]);
+    let spin = act(&mut room, "h", ClientMsg::Spin).spin.unwrap();
+    assert_eq!(room.finish_spin(&spin, NOW).0.outcome, SpinOutcome::Eliminated);
+    assert!(room.state.ready_mode);
+    let spin = act(&mut room, "h", ClientMsg::Spin).spin.unwrap();
+    let (entry, _) = room.finish_spin(&spin, NOW);
+    let winner = &room.state.options[0];
+    assert_ne!(winner.id, spin.target_option_id);
+    assert_ne!(entry.author_name, spin.author_name);
+    assert_eq!(entry.author_name, winner.author_name);
+    assert_eq!(serde_json::to_value(entry).unwrap()["outcome"]["option_id"], winner.id);
+}
+
+#[test]
+fn repeat_blocking_does_not_protect_the_winner_from_elimination() {
+    let mut room = room();
+    add(&mut room, "h", &["A", "B"]);
+    let rules = DrawRules { repeat: RepeatMode::LastN, repeat_value: 1, ..Default::default() };
+    act(&mut room, "h", ClientMsg::SetDrawRules { rules });
+    act(&mut room, "h", ClientMsg::SetEliminationMode { enabled: true });
+    act(&mut room, "h", ClientMsg::SetReadyMode { enabled: true });
+    let last = act(&mut room, "h", ClientMsg::Spin).spin.unwrap();
+    let (winner, _) = room.finish_spin(&last, NOW);
+    add(&mut room, "h", &[&last.target_text]);
+    assert_eq!(wheel_texts(&room), [winner.text]);
+    act(&mut room, "h", ClientMsg::SetEliminationMode { enabled: false });
+    assert_eq!(wheel_texts(&room), [last.target_text]);
+}
+
+#[test]
+fn ordinary_draw_still_picks_the_pointer_target_with_two_options() {
+    let mut room = room();
+    add(&mut room, "h", &["A", "B"]);
+    act(&mut room, "h", ClientMsg::SetReadyMode { enabled: true });
+    let spin = act(&mut room, "h", ClientMsg::Spin).spin.unwrap();
+    let (entry, removed) = room.finish_spin(&spin, NOW);
+    assert!(removed.is_none());
+    assert_eq!(entry.outcome, SpinOutcome::Draw);
+    assert_eq!(entry.text, spin.target_text);
+    assert_eq!(room.state.options.len(), 2);
+    assert!(room.state.ready_mode);
 }
 
 #[test]
