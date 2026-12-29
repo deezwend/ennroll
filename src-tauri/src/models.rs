@@ -262,8 +262,6 @@ pub struct Vault {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoomState {
     #[serde(default)]
-    pub music: crate::music::Music,
-    #[serde(default)]
     pub room_id: String,
     pub room_name: String,
     pub host_id: String,
@@ -372,7 +370,6 @@ impl RoomState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMsg {
-    Music { action: serde_json::Value },
     DirectMessage { to: String, text: String },
     SetStatus { status: Presence },
     Join {
@@ -461,8 +458,6 @@ pub enum ClientMsg {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
-    MediaSession { token: String, room: String },
-    MusicResult { request: String, error: Option<String> },
     DirectMessage {
         room_id: String,
         from: String,
@@ -529,7 +524,6 @@ pub struct SavedList {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PersistedHostSession {
     #[serde(default)]
-    pub music: crate::music::Music,
     pub room_id: String,
     pub room_name: String,
     pub host_user_id: String,

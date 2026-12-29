@@ -8,7 +8,6 @@ export default defineConfig({
     buildStart() { checkProject(); },
     handleHotUpdate() { checkProject(); },
   }],
-  worker: { format: 'es' },
   server: {
     port: 1420,
     strictPort: true,

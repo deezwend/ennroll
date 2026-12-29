@@ -2,13 +2,10 @@
 
 mod engine;
 mod models;
-mod music;
-mod media;
 mod net;
 mod notifications;
 mod storage;
 mod updater;
-mod ytdlp;
 
 use models::{ClientMsg, DiscoveredRoom, NetworkInfo, PersistedSession, RoomState, SavedList};
 use net::{AppNetState, DEFAULT_WS_PORT};
@@ -297,15 +294,6 @@ fn main() {
         .manage(AppNetState::new())
         .invoke_handler(tauri::generate_handler![
             get_network_ips,
-            net::transfer::cache_audio,
-            net::transfer::audio_bytes,
-            net::transfer::prepare_audio,
-            net::transfer::prepare_tools,
-            net::transfer::music_cache,
-            net::transfer::download_audio,
-            net::transfer::music_clock,
-            ytdlp::youtube_info,
-            net::transfer::share_audio,
             scan_rooms,
             start_host,
             join_room,

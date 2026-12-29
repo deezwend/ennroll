@@ -1,4 +1,3 @@
-import { musicSession } from './music-session.js';
 import { createShelf, packList, copyName } from './shared-lists.js';
 import { createDecision } from './decision.js';
 import { canTouch, historyLabel, roomControls, wheelOptions } from './rules.js';
@@ -860,7 +859,6 @@ async function handleJoinRoom() {
 }
 
 function enterRoomView() {
-  music.update(appState.roomState, appState.myUserId);
   if (appState.roomState) renderUsers();
   presenceTracker.reset();
   els.lobbyView.classList.add('hidden');
@@ -872,7 +870,6 @@ function enterRoomView() {
 function resetLocalRoomUi() {
   wheel.stop();
   stopConfetti(els.confettiCanvas);
-  music.reset();
   shelf.sync(null);
   decision.reset();
   chat.reset();
@@ -1098,7 +1095,6 @@ function applyRoomState(state) {
 
   appState.roomState = state;
   shelf.sync(state.room_id);
-  music.update(state, appState.myUserId);
   els.roomTitle.textContent = state.room_name;
   setTitlebarContext(state.room_name);
   els.eliminationToggle.checked = Boolean(state.elimination_mode);
@@ -1158,7 +1154,6 @@ const decision = createDecision({
   },
 });
 
-const music = musicSession(showToast);
 const chat = createChat({
   state: appState,
   playMessage,
@@ -1843,7 +1838,6 @@ listen('rooms_updated', (event) => {
 });
 
 listen('net_disconnected', (event) => {
-  music.disconnect();
   handleUnexpectedDisconnect(event.payload);
 });
 
@@ -1882,7 +1876,6 @@ listen('net_event', (event) => {
     els.spinStatusBar.classList.add('hidden');
     if (appState.activeSpin && appState.activeSpin.spin_id === msg.spin_id) {
       if (!msg.eliminated_id || msg.entry.outcome?.kind === 'winner') {
-        music.duck();
         playWin();
         launchConfetti(els.confettiCanvas);
       }
