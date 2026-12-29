@@ -238,7 +238,7 @@ export function createDecision({ state, send, openPane }) {
 
     const sendRules = (change) => send({
       type: 'set_draw_rules',
-      rules: { equal_chance: false, repeat: 'off', repeat_value: 1, ...rules, ...change },
+      rules: { repeat: 'off', repeat_value: 1, ...rules, ...change },
     });
     const rulesLocked = !access.settings || room().is_spinning;
     const mode = REPEAT_MODES.find((m) => m.id === rules.repeat) || REPEAT_MODES[0];
@@ -252,10 +252,7 @@ export function createDecision({ state, send, openPane }) {
       sendRules({ repeat: next.id, repeat_value: next.values[0] || 1 });
     });
     modeLine.append(make('span', 'label-text', 'Tekrar engelleme'), modeChoice);
-    const draw = section('Çekiliş',
-      ruleRow('Kişi başı eşit şans', onOff, Boolean(rules.equal_chance),
-        (equal_chance) => sendRules({ equal_chance }), rulesLocked),
-      modeLine);
+    const draw = section('Çekiliş', modeLine);
     if (mode.values.length) {
       draw.append(ruleRow(`Kapsam (${mode.unit})`, numbers(...mode.values), rules.repeat_value,
         (repeat_value) => sendRules({ repeat_value }), rulesLocked));

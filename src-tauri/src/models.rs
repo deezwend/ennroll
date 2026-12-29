@@ -110,7 +110,6 @@ pub enum RepeatMode {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct DrawRules {
-    pub equal_chance: bool,
     pub repeat: RepeatMode,
     pub repeat_value: u32,
 }
@@ -254,8 +253,6 @@ pub struct Vault {
     pub votes: HashMap<String, bool>,
     /// Rejoin secrets, so a member id cannot be borrowed to read their data.
     pub keys: HashMap<String, String>,
-    /// Real owners of anonymous options.
-    pub authors: HashMap<String, String>,
     pub undo: Vec<UndoEntry>,
 }
 

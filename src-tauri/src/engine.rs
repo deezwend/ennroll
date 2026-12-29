@@ -390,54 +390,14 @@ impl Room {
         Ok(())
     }
 
-    fn anonymous(&self) -> bool {
-        self.state
-            .decision
-            .as_ref()
-            .is_some_and(|d| d.settings.anonymous)
-    }
-
-    /// Relative chance of each drawable option.
-    fn draw_weights(&self, indexes: &[usize]) -> Vec<f64> {
-        if !self.state.rules.equal_chance {
-            return vec![1.0; indexes.len()];
-        }
-        let owners: Vec<&str> = indexes
-            .iter()
-            .map(|&i| {
-                let option = &self.state.options[i];
-                let owner = self
-                    .vault
-                    .authors
-                    .get(&option.id)
-                    .unwrap_or(&option.author_id);
-                if owner.is_empty() {
-                    option.id.as_str()
-                } else {
-                    owner.as_str()
-                }
-            })
-            .collect();
-        let mut counts: HashMap<&str, usize> = HashMap::new();
-        for owner in &owners {
-            *counts.entry(owner).or_default() += 1;
-        }
-        owners.iter().map(|o| 1.0 / counts[o] as f64).collect()
-    }
-
-    /// Visible slices. Weighted sizes would group anonymous authors, so hide them.
+    /// Every drawable option gets the same share and the same chance, no matter
+    /// who added it.
     fn slices(&self, indexes: &[usize]) -> Vec<WheelSlice> {
-        let weights = if self.anonymous() {
-            vec![1.0; indexes.len()]
-        } else {
-            self.draw_weights(indexes)
-        };
         indexes
             .iter()
-            .zip(weights)
-            .map(|(&i, weight)| WheelSlice {
+            .map(|&i| WheelSlice {
                 id: self.state.options[i].id.clone(),
-                weight,
+                weight: 1.0,
             })
             .collect()
     }
@@ -447,17 +407,8 @@ impl Room {
         if indexes.is_empty() {
             return Err("Çarkta çevrilebilecek seçenek yok.".into());
         }
-        let weights = self.draw_weights(&indexes);
         let mut rng = StdRng::from_entropy();
-        let mut roll = rng.gen_range(0.0..weights.iter().sum::<f64>());
-        let mut target_index = indexes.len() - 1;
-        for (i, weight) in weights.iter().enumerate() {
-            if roll < *weight {
-                target_index = i;
-                break;
-            }
-            roll -= weight;
-        }
+        let target_index = rng.gen_range(0..indexes.len());
         let target = self.state.options[indexes[target_index]].clone();
         let slices = self.slices(&indexes);
         self.state.wheel = slices.clone();
@@ -652,8 +603,7 @@ impl Room {
             if self.state.options.len() >= MAX_OPTIONS {
                 break;
             }
-            let id = self.push_option(&suggestion.user_id, suggestion.text);
-            self.vault.authors.insert(id, suggestion.user_id);
+            self.push_option(&suggestion.user_id, suggestion.text);
             if anonymous {
                 let option = self.state.options.last_mut().expect("just pushed");
                 option.author_id.clear();
@@ -788,7 +738,6 @@ impl Room {
         self.vault.suggestions.clear();
         self.vault.vetoes.clear();
         self.vault.votes.clear();
-        self.vault.authors.clear();
         self.timer += 1;
     }
 

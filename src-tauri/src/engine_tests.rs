@@ -399,29 +399,32 @@ fn ordinary_draw_still_picks_the_pointer_target_with_two_options() {
 }
 
 #[test]
-fn equal_chance_splits_weight_per_person() {
+fn every_option_gets_an_equal_share_and_chance() {
     let mut room = room();
-    add(&mut room, "h", &["1", "2", "3"]);
-    add(&mut room, "a", &["4"]);
-    let rules = DrawRules { equal_chance: true, ..Default::default() };
-    act(&mut room, "h", ClientMsg::SetDrawRules { rules });
+    add(&mut room, "a", &["1", "2", "3"]);
+    add(&mut room, "h", &["4"]);
     let weights: Vec<f64> = room.state.wheel.iter().map(|s| s.weight).collect();
-    assert!((weights[..3].iter().sum::<f64>() - weights[3]).abs() < 1e-9);
+    assert_eq!(weights, [1.0; 4]);
     act(&mut room, "h", ClientMsg::SetReadyMode { enabled: true });
     let mut guest = 0;
     for _ in 0..600 {
         let spin = act(&mut room, "h", ClientMsg::Spin).spin.unwrap();
-        guest += usize::from(spin.target_text == "4");
+        guest += usize::from(spin.target_text == "1");
         room.state.is_spinning = false;
     }
-    assert!((220..380).contains(&guest), "guest won {guest} of 600");
+    assert!((90..210).contains(&guest), "option won {guest} of 600");
 }
 
 #[test]
-fn anonymous_weights_do_not_show_grouping() {
+fn legacy_equal_chance_rule_is_ignored() {
+    let legacy = r#"{"equal_chance":true,"repeat":"off","repeat_value":1}"#;
+    let rules: DrawRules = serde_json::from_str(legacy).unwrap();
+    assert_eq!(rules, DrawRules { repeat_value: 1, ..Default::default() });
+}
+
+#[test]
+fn anonymous_options_do_not_show_grouping() {
     let mut room = room();
-    let rules = DrawRules { equal_chance: true, ..Default::default() };
-    act(&mut room, "h", ClientMsg::SetDrawRules { rules });
     start(&mut room, Default::default());
     for (actor, text) in [("a", "1"), ("a", "2"), ("b", "3")] {
         suggest(&mut room, actor, text);
