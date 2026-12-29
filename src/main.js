@@ -48,6 +48,7 @@ import {
   MIGRATION_RECONNECT_DELAYS_MS,
 } from './session.js';
 import { initStatusMenu } from './status-menu.js';
+import { initTitlebar, setTitlebarContext } from './titlebar.js';
 import { createPresenceTracker, loadStatus, roomMembers, statusLabel, statusOf } from './presence.js';
 
 const $ = (id) => document.getElementById(id);
@@ -152,6 +153,7 @@ const els = {
   winnerRespinBtn: $('winner-respin-btn'),
   winnerCloseBtn: $('winner-close-btn'),
   appVersion: $('app-version'),
+  titlebarVersion: $('titlebar-version'),
   checkUpdateBtn: $('check-update-btn'),
   settingsVersion: $('settings-version'),
   updateModal: $('update-modal'),
@@ -887,6 +889,7 @@ function resetLocalRoomUi() {
   closeProfileViewModal();
   els.roomView.classList.add('hidden');
   els.lobbyView.classList.remove('hidden');
+  setTitlebarContext('Lobi');
   refreshNetworkIps();
 }
 
@@ -1098,6 +1101,7 @@ function applyRoomState(state) {
   shelf.sync(state.room_id);
   music.update(state, appState.myUserId);
   els.roomTitle.textContent = state.room_name;
+  setTitlebarContext(state.room_name);
   els.eliminationToggle.checked = Boolean(state.elimination_mode);
   els.optionsCount.textContent = String(state.options.length);
   els.historyCount.textContent = String(state.history.length);
@@ -1938,6 +1942,7 @@ async function loadAppVersion() {
     if (els.appVersion && version) {
       els.appVersion.textContent = `v${version}`;
       els.settingsVersion.textContent = els.appVersion.textContent;
+      if (els.titlebarVersion) els.titlebarVersion.textContent = els.appVersion.textContent;
     }
   } catch {
     // Keep default label
@@ -2252,6 +2257,7 @@ function closeSettingsModal() {
 }
 
 // Initial load
+initTitlebar();
 applyCurrentTheme({ persist: false });
 loadAppVersion();
 refreshNetworkIps().then(() => {

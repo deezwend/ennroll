@@ -7,6 +7,36 @@
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
+    <!-- ÖZEL PENCERE BAŞLIĞI: sürükleme için data-tauri-drag-region, butonlar hariç -->
+    <header id="titlebar" class="titlebar">
+      <div class="titlebar-brand" data-tauri-drag-region>
+        <div class="brand-mini titlebar-mark" aria-hidden="true">
+          <span class="bm-1"></span>
+          <span class="bm-2"></span>
+          <span class="bm-3"></span>
+          <span class="bm-4"></span>
+          <span class="bm-pin"></span>
+        </div>
+        <span class="titlebar-name">Ennroll</span>
+        <span id="titlebar-version" class="titlebar-version"></span>
+        <span class="titlebar-sep" aria-hidden="true"></span>
+        <span id="titlebar-context" class="titlebar-context">Lobi</span>
+      </div>
+      <div class="titlebar-drag" data-tauri-drag-region aria-hidden="true"></div>
+      <div class="titlebar-controls">
+        <button id="tb-minimize" class="tb-btn" type="button" data-tip="Simge Durumuna Küçült" aria-label="Simge durumuna küçült">
+          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true"><path d="M1.5 6h9"/></svg>
+        </button>
+        <button id="tb-maximize" class="tb-btn" type="button" data-tip="Büyüt" aria-label="Pencereyi büyüt">
+          <svg class="icon-maximize" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9"/></svg>
+          <svg class="icon-restore" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true"><path d="M3.5 3.5v-2h7v7h-2"/><rect x="1.5" y="3.5" width="7" height="7" style="fill:var(--surface)"/></svg>
+        </button>
+        <button id="tb-close" class="tb-btn tb-close" type="button" data-tip="Kapat" aria-label="Kapat">
+          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+        </button>
+      </div>
+    </header>
+
     <canvas id="confetti-canvas" class="confetti-canvas"></canvas>
 
     <div id="toast" class="toast hidden" role="status"></div>
