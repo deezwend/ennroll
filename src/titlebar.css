@@ -46,31 +46,6 @@ body > .room-view {
   white-space: nowrap;
 }
 
-.titlebar-version {
-  font-size: var(--font-size-xs);
-  font-weight: 700;
-  color: var(--placeholder);
-  white-space: nowrap;
-}
-
-.titlebar-sep {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--border-strong);
-  flex-shrink: 0;
-}
-
-.titlebar-context {
-  color: var(--text-2);
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 320px;
-}
-
 /* Sürükleme alanının kalan kısmı */
 .titlebar-drag {
   flex: 1;

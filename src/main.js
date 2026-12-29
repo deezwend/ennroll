@@ -153,7 +153,6 @@ const els = {
   winnerRespinBtn: $('winner-respin-btn'),
   winnerCloseBtn: $('winner-close-btn'),
   appVersion: $('app-version'),
-  titlebarVersion: $('titlebar-version'),
   checkUpdateBtn: $('check-update-btn'),
   settingsVersion: $('settings-version'),
   updateModal: $('update-modal'),
@@ -1942,7 +1941,6 @@ async function loadAppVersion() {
     if (els.appVersion && version) {
       els.appVersion.textContent = `v${version}`;
       els.settingsVersion.textContent = els.appVersion.textContent;
-      if (els.titlebarVersion) els.titlebarVersion.textContent = els.appVersion.textContent;
     }
   } catch {
     // Keep default label

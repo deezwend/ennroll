@@ -37,8 +37,13 @@ test('titlebar entegrasyonu: pencere denetimleri ve sürükleme bölgesi', () =>
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.match(html, /id="titlebar"/);
   assert.match(html, /data-tauri-drag-region/);
-  for (const id of ['tb-minimize', 'tb-maximize', 'tb-close', 'titlebar-context']) {
+  for (const id of ['tb-minimize', 'tb-maximize', 'tb-close']) {
     assert.match(html, new RegExp(`id="${id}"`));
+  }
+  // Başlıkta yalnızca logo + "Ennroll" kalır; sürüm ve oda bağlamı gösterilmez.
+  assert.match(html, /class="titlebar-name">Ennroll<\/span>/);
+  for (const token of ['titlebar-version', 'titlebar-context', 'titlebar-sep']) {
+    assert.ok(!html.includes(token), token);
   }
 
   const conf = JSON.parse(

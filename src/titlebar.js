@@ -15,11 +15,9 @@ function isTauriRuntime() {
 }
 
 let currentWindow = null;
-let contextEl = null;
 
 export function setTitlebarContext(context) {
   const text = typeof context === 'string' && context.trim() ? context.trim() : LOBBY_CONTEXT;
-  if (contextEl) contextEl.textContent = text;
   if (currentWindow) {
     currentWindow.setTitle(windowTitleForContext(text)).catch(() => {});
   }
@@ -30,7 +28,6 @@ export function initTitlebar() {
   const minimizeBtn = document.getElementById('tb-minimize');
   const maximizeBtn = document.getElementById('tb-maximize');
   const closeBtn = document.getElementById('tb-close');
-  contextEl = document.getElementById('titlebar-context');
   if (!bar || !minimizeBtn || !maximizeBtn || !closeBtn) return;
 
   // Tarayıcıda (vite dev önizlemesi) pencere denetimleri çalışmaz; gösterme.
@@ -69,7 +66,4 @@ export function initTitlebar() {
 
   syncMaximized();
   currentWindow.onResized(() => syncMaximized()).catch(() => {});
-  if (contextEl?.textContent) {
-    currentWindow.setTitle(windowTitleForContext(contextEl.textContent)).catch(() => {});
-  }
 }
