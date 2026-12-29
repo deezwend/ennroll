@@ -180,7 +180,7 @@ with sync_playwright() as pw:
         for p in (a, b):
             track_first_sound(p)
         assert not a.locator(".ml-tab").count()
-        click(a, ".music-sidebar-footer .btn-primary")
+        click(a, ".music-sidebar-footer .btn-outline")
         click(a, ".ml-head-actions .ml-btn-primary")
         start = time.time()
 

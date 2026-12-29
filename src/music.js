@@ -349,12 +349,7 @@ export function setupMusic({ send, library, player, toast, artwork, now } = {}) 
   sidebarOpenBtn.dataset.tip = 'Müzik penceresini aç';
   sidebarOpenBtn.append(makeSvg('expand', 14), el('span', 'music-btn-label', 'Panel'));
   sidebarOpenBtn.onclick = () => openDialog('controls');
-
-  const sidebarLibBtn = el('button', 'btn btn-primary music-btn-xs');
-  sidebarLibBtn.dataset.tip = 'Müzik kütüphanesi ve çalma listeleri';
-  sidebarLibBtn.append(makeSvg('library', 14), el('span', 'music-btn-label', 'Kütüphane'));
-  sidebarLibBtn.onclick = () => openDialog('library');
-  sidebarFooter.append(sidebarOpenBtn, sidebarLibBtn);
+  sidebarFooter.append(sidebarOpenBtn);
 
   sidebar.append(sidebarHead, sidebarCreateForm, sidebarList, sidebarFooter);
   if (membersPanel) membersPanel.append(sidebar);

@@ -104,7 +104,7 @@ def join(p):
 
 
 def add(p, file, button):
-    click(p, ".music-sidebar-footer .btn-primary")
+    click(p, ".music-sidebar-footer .btn-outline")
     click(p, ".ml-head-actions .ml-btn-primary")
     p.locator(".ml-root input[type=file]").set_input_files(file)
     snap(p, "add")
@@ -178,7 +178,7 @@ with sync_playwright() as pw:
         print("rejoin", state(a), state(b))
         assert abs(state(a)[-1][0] - state(b)[-1][0]) < 0.15
         assert not errors
-        click(a, ".music-sidebar-footer .btn-primary")
+        click(a, ".music-sidebar-footer .btn-outline")
         click(a, ".ml-head-actions .ml-btn-primary")
         url = "https://raw.githubusercontent.com/deezwend/ennroll/v1.8.1/src/sounds/jingles_PIZZI02.ogg"
         a.get_by_label("Parça bağlantısı").fill(url)
