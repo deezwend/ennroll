@@ -121,9 +121,14 @@ export class WheelRenderer {
       const fill = SLICE_COLORS[opt.color_index % SLICE_COLORS.length];
 
       ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.arc(cx, cy, wheelRadius, start, end);
-      ctx.closePath();
+      if (n === 1) {
+        // Single option: fill the whole disc without a radial seam from the center
+        ctx.arc(cx, cy, wheelRadius, 0, Math.PI * 2);
+      } else {
+        ctx.moveTo(cx, cy);
+        ctx.arc(cx, cy, wheelRadius, start, end);
+        ctx.closePath();
+      }
       ctx.fillStyle = fill;
       ctx.fill();
       ctx.lineWidth = 3;
@@ -149,8 +154,8 @@ export class WheelRenderer {
       ctx.restore();
     }
 
-    // Small rim pegs at slice dividers
-    for (let i = 0; i < n; i++) {
+    // Small rim pegs at slice dividers (none when a single slice fills the wheel)
+    for (let i = 0; i < (n > 1 ? n : 0); i++) {
       const pegAngle = this.angle + slices[i].start;
       const px = cx + Math.cos(pegAngle) * (outerRadius - 5);
       const py = cy + Math.sin(pegAngle) * (outerRadius - 5);
